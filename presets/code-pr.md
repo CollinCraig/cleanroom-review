@@ -4,8 +4,7 @@ Use before opening or updating a public pull request to catch maintainer pushbac
 
 ## Cold Artifact Pack
 Pass **only** what an upstream maintainer sees (redact secrets, internal URLs, and personal paths before pasting across vendors):
-- **Verbatim raw `git diff`** + full commit messages + target issue text + PR title and description *(never paraphrase code or test literals in a summary, which causes false-positive static findings; prefer raw diff over a live PR URL for Seat A so existing comments/handles stay hidden)*
-- **Escape-safe delivery:** if your orchestrator passes text through JSON tool parameters, `ü`-style escapes in the diff can silently arrive as raw `ü`. Attach the diff as a generated read-only file made from `git diff` output, or verify that one escape sequence survived before trusting findings about literals or encoding.
+- **Verbatim raw `git diff`** + full commit messages + target issue text + PR title and description *(never paraphrase code or test literals in a summary; when invoking reviewers through JSON tool calls, pass `git diff` as a generated read-only file attachment so escape sequences like `\uXXXX` are not silently unescaped on the wire; prefer raw diff over a live PR URL for Seat A so existing comments/handles stay hidden)*
 - Zero backstory, zero author intent, zero personal workspace paths
 
 ## Recommended Split: Hybrid 2-Tier Panel (Code PRs)

@@ -23,6 +23,7 @@ Asking the same assistant that helped build your PR, essay, or website to *"be b
 - **Protect the Soul + 1 Wildcard Craft Touch:** Every seat names **1–2 genuine strengths worth keeping** (so edits never flatten the voice) plus **1 concrete craft idea** that makes a cold visitor remember the work without scope bloat.
 - **Bounded rounds:** Default 2 rounds (a 3rd only for open security/data-loss blockers; never a 4th). Nits never reopen the loop.
 - **Hybrid 2-Tier for code PRs:** One seat reviews the verbatim diff fully blind; a second seat from another non-authoring family checks it read-only against the real repo and public upstream GitHub. See [Hybrid 2-Tier Mode](#hybrid-2-tier-mode-code-prs).
+- **Multi-role hiring panel for portfolios:** For portfolio, profile, and career pages, each blind seat takes a different target-role lens (for example, software/autonomy engineer, hardware/flight-test engineer, technical recruiter) and scores out of 10 for that track, with fixes and next projects to reach 10/10. Author-family seats run only as non-voting controls. See [`presets/site-portfolio.md`](presets/site-portfolio.md).
 
 ---
 
@@ -50,7 +51,7 @@ A fully blind seat cannot see callers, CI filters, or the maintainers' contribut
 
 Report Seat A and Seat B **separately**, each with the exact scope it was observed to use. Both seats run in the same round, so Hybrid mode does not add a round. Prompts for both seats are in [`presets/code-pr.md`](presets/code-pr.md).
 
-**Verbatim diff, delivered escape-safe.** Never paraphrase hunks or test literals for a seat. Orchestrators that pass text through JSON tool parameters can also silently unescape it: a test literal written as `"Zürich"` arrives as `"Zürich"`, and the seat reports a "raw non-ASCII literal" defect that is not in the code. We hit exactly this on a real PR review. Generate the seat's artifact straight from `git diff` output and attach it as a read-only file, or double-escape backslashes and confirm one escape sequence arrived intact.
+**Verbatim diff, delivered escape-safe.** Never paraphrase hunks or test literals for a seat. Orchestrators that pass text through JSON tool parameters can also silently unescape it: a test literal written as `"Z\u00FCrich"` (an escape sequence) arrives as `"Zürich"` (a raw character), and the seat reports a "raw non-ASCII literal" defect that is not in the code. We hit exactly this on a real PR review. Generate the seat's artifact straight from `git diff` output and attach it as a read-only file, or double-escape backslashes and confirm one escape sequence arrived intact.
 
 ---
 
@@ -87,7 +88,7 @@ Then ask your agent, for example: *"Run a cleanroom review on this diff using pr
 | --- | --- |
 | [`SKILL.md`](SKILL.md) | Complete Cleanroom Review protocol (isolation hygiene, model rotation, structured output, optional modes, bounded rounds) |
 | [`presets/code-pr.md`](presets/code-pr.md) | Cold upstream maintainer audit for PR diffs, descriptions, and commit hygiene, with Seat A (pure blind) and Seat B (read-only upstream context) prompts |
-| [`presets/site-portfolio.md`](presets/site-portfolio.md) | 90-second hiring manager / cold visitor audit for websites and portfolios |
+| [`presets/site-portfolio.md`](presets/site-portfolio.md) | 90-second cold visitor audit for websites and portfolios, with a multi-role hiring panel for career pages |
 | [`presets/writing.md`](presets/writing.md) | Skeptical senior-engineer audit for blog posts, docs, READMEs, and RFCs |
 | [`presets/repo-gardening.md`](presets/repo-gardening.md) | `KEEP / MODERNIZE / CUT` audit for stale AI guardrails, rules, and script bloat |
 | [`LICENSE`](LICENSE) | MIT License |
