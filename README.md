@@ -22,6 +22,7 @@ Asking the same assistant that helped build your PR, essay, or website to *"be b
 - **Cross-family rotation:** Exclude the vendor family that primarily authored the artifact and review with **2–3 distinct remaining vendor families** (on a 3-vendor stack like Claude / OpenAI / Gemini, the 2 non-authoring families form a complete blind panel; add a 4th family or human authorship for 3 non-authoring seats).
 - **Protect the Soul + 1 Wildcard Craft Touch:** Every seat names **1–2 genuine strengths worth keeping** (so edits never flatten the voice) plus **1 concrete craft idea** that makes a cold visitor remember the work without scope bloat.
 - **Bounded rounds:** Default 2 rounds (a 3rd only for open security/data-loss blockers; never a 4th). Nits never reopen the loop.
+- **Hybrid 2-Tier for code PRs:** One seat reviews the verbatim diff fully blind; a second seat from another non-authoring family checks it read-only against the real repo and public upstream GitHub. See [Hybrid 2-Tier Mode](#hybrid-2-tier-mode-code-prs).
 
 ---
 
@@ -33,8 +34,23 @@ Have **2+ non-authoring vendor chats** (web or CLI) and a redacted artifact read
    - **Web/desktop apps:** Start temporary/incognito chats with account memory and custom instructions turned off.
    - **Coding CLIs:** Launch each CLI from a fresh empty temp directory (POSIX: `cd "$(mktemp -d)"`; PowerShell: `cd (New-Item -ItemType Directory -Path ([IO.Path]::GetTempPath() + [guid]::NewGuid()))`), with no `CLAUDE.md`, `AGENTS.md`, or workspace auto-memory. *(User-level instructions and skills may still load; check each seat's context-disclosure line.)*
 2. **Pick a preset from [`presets/`](presets/)** (`code-pr.md`, `site-portfolio.md`, `writing.md`, or `repo-gardening.md`) and copy its fenced prompt verbatim.
-3. **Redact & paste the cold artifact inline:** Strip secrets, internal URLs, and personal paths, then paste the **exact same** diff, draft, or HTML into the `[PASTE ... HERE]` block of every seat.
+3. **Redact & paste the cold artifact inline:** Strip secrets, internal URLs, and personal paths, then paste the **exact same** diff, draft, or HTML into the `[PASTE ... HERE]` block of every seat. For code, paste the raw `git diff` output itself, never a retyped or summarized version.
 4. **Compare the finding ledgers (blocker / should / nit) side by side:** Record the artifact revision, mark any harness telemetry you cannot observe (for example, no tool-call log) as `unverified`, fix agreed blockers first while preserving *Protect the Soul*, and re-run **fresh sessions** for Round 2 only if blockers or `should` findings remain.
+
+---
+
+## Hybrid 2-Tier Mode (Code PRs)
+
+A fully blind seat cannot see callers, CI filters, or the maintainers' contribution rules, so it cannot tell whether a patch fits the real repo. A seat with full context loses the cold read. For upstream code PRs, split the non-authoring panel into two seats from **distinct vendor families**:
+
+| Seat | Scope | Catches |
+| --- | --- | --- |
+| **Seat A: Pure Blind Static** | Empty directory, 0 tool calls. Gets only the verbatim `git diff`, commit messages, issue text, and PR body. | Sycophancy, unclear diffs, PR-body claims the diff does not back. |
+| **Seat B: Read-Only Upstream Context** | Read-only tools on the **target repo checkout and public upstream GitHub only** (the issue, recent maintainer PRs, CI workflows, `CONTRIBUTING.md`, `AGENTS.md`, surrounding callers). No writes, pushes, comments, or memory saves, and no access to personal notes, private ops folders, sibling sessions, or prior review chats. | Missed callers, language/CI fit, competing PRs, contribution and AI-disclosure policy. |
+
+Report Seat A and Seat B **separately**, each with the exact scope it was observed to use. Both seats run in the same round, so Hybrid mode does not add a round. Prompts for both seats are in [`presets/code-pr.md`](presets/code-pr.md).
+
+**Verbatim diff, delivered escape-safe.** Never paraphrase hunks or test literals for a seat. Orchestrators that pass text through JSON tool parameters can also silently unescape it: a test literal written as `"Zürich"` arrives as `"Zürich"`, and the seat reports a "raw non-ASCII literal" defect that is not in the code. We hit exactly this on a real PR review. Generate the seat's artifact straight from `git diff` output and attach it as a read-only file, or double-escape backslashes and confirm one escape sequence arrived intact.
 
 ---
 
@@ -70,7 +86,7 @@ Then ask your agent, for example: *"Run a cleanroom review on this diff using pr
 | Path | Purpose |
 | --- | --- |
 | [`SKILL.md`](SKILL.md) | Complete Cleanroom Review protocol (isolation hygiene, model rotation, structured output, optional modes, bounded rounds) |
-| [`presets/code-pr.md`](presets/code-pr.md) | Cold upstream maintainer audit for PR diffs, descriptions, and commit hygiene |
+| [`presets/code-pr.md`](presets/code-pr.md) | Cold upstream maintainer audit for PR diffs, descriptions, and commit hygiene, with Seat A (pure blind) and Seat B (read-only upstream context) prompts |
 | [`presets/site-portfolio.md`](presets/site-portfolio.md) | 90-second hiring manager / cold visitor audit for websites and portfolios |
 | [`presets/writing.md`](presets/writing.md) | Skeptical senior-engineer audit for blog posts, docs, READMEs, and RFCs |
 | [`presets/repo-gardening.md`](presets/repo-gardening.md) | `KEEP / MODERNIZE / CUT` audit for stale AI guardrails, rules, and script bloat |
