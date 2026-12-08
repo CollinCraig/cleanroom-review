@@ -1,0 +1,229 @@
+"""Mechanical redaction of identity, location, and tracker details."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from pathlib import Path
+
+from cleanroom.patterns import (
+    EMAIL_RE,
+    HOME_PATH_RE,
+    HUNK_HEADER_RE,
+    PLACEHOLDER_RE,
+    REF_RES,
+    TRAILING_PUNCTUATION,
+    Rule,
+    custom_rules,
+    home_dir_pattern,
+)
+
+CATEGORIES = ("author", "email", "path", "branch", "ref", "custom")
+
+PLACEHOLDERS = {
+    "author": "[REDACTED_AUTHOR]",
+    "email": "[REDACTED_EMAIL]",
+    "path": "[REDACTED_PATH]",
+    "branch": "[REDACTED_BRANCH]",
+    "ref": "[REDACTED_REF]",
+    "custom": "[REDACTED_CUSTOM]",
+}
+
+# Names that identify nobody. Redacting them would only shred ordinary code.
+GENERIC_AUTHOR_NAMES = frozenset(
+    {
+        "admin",
+        "bot",
+        "build",
+        "ci",
+        "dev",
+        "developer",
+        "git",
+        "github",
+        "nobody",
+        "none",
+        "root",
+        "runner",
+        "test",
+        "ubuntu",
+        "unknown",
+        "user",
+    }
+)
+
+# Branch names too common to redact inside diff bodies ("int main()" must survive).
+# They are still redacted wherever the pack states which ref was packed.
+GENERIC_BRANCH_NAMES = frozenset(
+    {
+        "dev",
+        "develop",
+        "development",
+        "head",
+        "main",
+        "master",
+        "next",
+        "release",
+        "stable",
+        "staging",
+        "trunk",
+    }
+)
+
+
+def is_generic_branch(name: str) -> bool:
+    return name.rsplit("/", 1)[-1].lower() in GENERIC_BRANCH_NAMES
+
+
+def _clean_names(names: Iterable[str], generic: frozenset[str]) -> list[str]:
+    seen: dict[str, str] = {}
+    for raw in names:
+        name = " ".join(raw.split())
+        if len(name) < 2 or name.lower() in generic:
+            continue
+        seen.setdefault(name.lower(), name)
+    # Longest first so "Jane Q. Tester" wins over a shorter overlapping name.
+    return sorted(seen.values(), key=lambda value: (-len(value), value))
+
+
+class Redactor:
+    """Applies every redaction rule and counts what it replaced.
+
+    Rules never rewrite an existing placeholder and never touch the structural
+    part of a unified diff hunk header. Matching is per line.
+    """
+
+    def __init__(
+        self,
+        *,
+        authors: Iterable[str] = (),
+        branches: Iterable[str] = (),
+        literals: list[str] | None = None,
+        regexes: list[str] | None = None,
+        home: Path | str | None = None,
+        tracker_refs: bool = True,
+    ) -> None:
+        self.counts: dict[str, int] = dict.fromkeys(CATEGORIES, 0)
+        self._author_names = _clean_names(authors, GENERIC_AUTHOR_NAMES)
+        self._branch_names = [
+            name for name in _clean_names(branches, frozenset()) if not is_generic_branch(name)
+        ]
+        self._custom_rules = custom_rules(literals, regexes)
+        self.literal_count = len(literals or [])
+        self.regex_count = len(regexes or [])
+
+        self._author_res = [
+            re.compile(
+                r"(?<!\w)" + r"\s+".join(re.escape(part) for part in name.split()) + r"(?!\w)",
+                re.IGNORECASE,
+            )
+            for name in self._author_names
+        ]
+        self._branch_res = [
+            re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w/-])")
+            for name in self._branch_names
+        ]
+        self._home_re = home_dir_pattern(home)
+
+        # (category, pattern, keep trailing punctuation outside the placeholder)
+        self._stages: list[tuple[str, re.Pattern[str], bool]] = []
+        self._stages += [("custom", rule.regex, False) for rule in self._custom_rules]
+        self._stages.append(("email", EMAIL_RE, False))
+        if self._home_re is not None:
+            self._stages.append(("path", self._home_re, True))
+        self._stages.append(("path", HOME_PATH_RE, True))
+        self._stages += [("author", regex, False) for regex in self._author_res]
+        self._stages += [("branch", regex, False) for regex in self._branch_res]
+        if tracker_refs:
+            self._stages += [("ref", regex, False) for regex in REF_RES]
+
+    @property
+    def author_count(self) -> int:
+        return len(self._author_names)
+
+    @property
+    def branch_count(self) -> int:
+        return len(self._branch_names)
+
+    def redact(self, text: str) -> str:
+        """Redact multi-line text, preserving diff hunk headers verbatim."""
+        out: list[str] = []
+        for line in text.splitlines(keepends=True):
+            header = HUNK_HEADER_RE.match(line)
+            if header:
+                out.append(header.group(1) + self._redact_segment(line[header.end(1) :]))
+            else:
+                out.append(self._redact_segment(line))
+        return "".join(out)
+
+    def _redact_segment(self, segment: str) -> str:
+        if not segment.strip():
+            return segment
+        # Existing placeholders are passed through untouched, which keeps
+        # redaction idempotent.
+        parts = PLACEHOLDER_RE.split(segment)
+        for index in range(0, len(parts), 2):
+            if parts[index]:
+                parts[index] = self._redact_plain(parts[index])
+        return "".join(parts)
+
+    def _redact_plain(self, text: str) -> str:
+        """Replace every match, merging overlaps so no fragment is left behind.
+
+        All stages match against the original text. Where matches from
+        different rules overlap, their union is replaced by one placeholder,
+        labeled by the longest match (earlier stages win ties).
+        """
+        spans: list[tuple[int, int, int, str]] = []
+        for priority, (category, pattern, keep_punctuation) in enumerate(self._stages):
+            for match in pattern.finditer(text):
+                start, end = match.span()
+                if keep_punctuation:
+                    end = start + len(match.group(0).rstrip(TRAILING_PUNCTUATION))
+                if end > start:
+                    spans.append((start, end, priority, category))
+        if not spans:
+            return text
+        spans.sort()
+
+        # Each merged entry: [start, end, (best length, -priority), category]
+        merged: list[list] = []
+        for start, end, priority, category in spans:
+            rank = (end - start, -priority)
+            if merged and start < merged[-1][1]:
+                last = merged[-1]
+                last[1] = max(last[1], end)
+                if rank > last[2]:
+                    last[2], last[3] = rank, category
+            else:
+                merged.append([start, end, rank, category])
+
+        out: list[str] = []
+        cursor = 0
+        for start, end, _rank, category in merged:
+            out.append(text[cursor:start])
+            out.append(PLACEHOLDERS[category])
+            self.counts[category] += 1
+            cursor = end
+        out.append(text[cursor:])
+        return "".join(out)
+
+    def leak_rules(self) -> list[Rule]:
+        """Scanner rules for everything this redactor was asked to remove.
+
+        Used by `pack` to prove its own output; the rules live in memory only.
+        """
+        rules = list(self._custom_rules)
+        rules += [
+            Rule("author", f"author.name-{index}", regex)
+            for index, regex in enumerate(self._author_res, start=1)
+        ]
+        rules += [
+            Rule("branch", f"branch.name-{index}", regex)
+            for index, regex in enumerate(self._branch_res, start=1)
+        ]
+        return rules
+
+
+def scrub_text(text: str) -> str:
+    """Remove emails and user home paths from text that was not packed (judge output)."""
+    return Redactor(tracker_refs=False).redact(text)

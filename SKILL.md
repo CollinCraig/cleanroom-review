@@ -1,20 +1,124 @@
 ---
 name: cleanroom-review
+description: Run a blind, vendor-rotated cold review of a diff, PR, or document using the cleanroom CLI or standalone review presets. The CLI packs the change into a redacted, leak-checked bundle, runs judges from other model vendors in empty scratch directories, and gates on their verdicts. Use when asked for a cleanroom review, a cold or blind review, an outside second opinion, or a pre-merge check that is not self-review.
 license: MIT
-description: Run blind, multi-model cold reviews of PRs, code diffs, writing drafts, architecture specs, repo guardrails, or websites inside an isolated workspace with rotated vendor families so no model grades its own homework or leaks personal context. Use whenever the user asks for a cleanroom review, blind red-team, sycophancy check, or cold outside critique.
 ---
 
-# Cleanroom Review
+# cleanroom-review
 
-Run an isolated, cross-family cold review that cuts sycophancy, hidden workspace auto-memory, cross-review leakage, and self-grading bias without sanding off what makes the work distinctive.
+Follow these shell commands from an agent such as Claude Code, Codex CLI,
+Gemini CLI, or OpenBot. The CLI provides judge adapters for Claude, Codex,
+and Gemini. Other judges need a custom command.
 
-## When to Use
-- Before opening or polishing public open-source PRs (diff + description + commit hygiene)
-- Before publishing blog posts, docs, READMEs, or portfolio/site refreshes
-- Whenever an informed assistant sounds overly positive and you want a cold outside verdict
-- To audit architecture specs, benchmarks, repo guardrails, or evaluation harnesses for hidden assumptions
+Use the CLI workflow below for machine-readable reports and a pass/fail gate.
+For web chats, portfolio reviews, or a hybrid upstream PR panel, use the
+[manual review workflow](#manual-review-workflow) and its [presets](presets/).
 
-## Workflow
+## When to use it
+
+- Before merging or pushing work that you (an agent) wrote or helped write.
+- When the user asks for a cold, blind, or cleanroom review, or a second opinion.
+- When you catch yourself about to say your own change "looks good".
+
+Do not use it to review material you are not allowed to send to another model
+vendor. Judges receive the code and any identifying details that survive redaction.
+
+## Setup check
+
+```
+cleanroom --version
+```
+
+If the command is missing, install it from the CLI source checkout using Python 3.10+:
+
+```
+pipx install .
+```
+
+or run it without installing: `uvx --from . cleanroom --version`.
+
+## The three commands
+
+### 1. Pack
+
+```
+cleanroom pack origin/main..HEAD --output .cleanroom/pack --title "Short neutral title"
+```
+
+- Use `--staged` for uncommitted staged work, or `--files a.md b.md` for
+  documents (this works outside a git repository).
+- Add `--redact "<literal>"` for anything identifying that the tool cannot
+  know about: a project codename, a customer, a handle, a hostname.
+- `pack` scans its own output. If it exits 1, a leak remains (often a secret
+  in the diff). Fix the source and pack again. Never hand a failed pack to a judge.
+
+### 2. Run
+
+```
+cleanroom run --pack .cleanroom/pack --judges codex,gemini --rubric pr --author-vendor anthropic
+```
+
+- Set `--author-vendor` to the vendor of the model that wrote the work. If you
+  are that model, that is your own vendor: `anthropic` for Claude, `openai`
+  for Codex and GPT models, `google` for Gemini.
+- Choose judges from other vendors. `claude` is anthropic, `codex` is openai,
+  `gemini` is google. The run is blocked if a judge shares the author's vendor.
+- Pick the rubric that fits: `cleanroom rubrics list`.
+- A judge that errors or times out is recorded as such. Do not rerun with a
+  same-vendor judge to fill the seat, and do not answer on the judge's behalf.
+
+### 3. Gate
+
+```
+cleanroom gate --report .cleanroom/pack/cleanroom-report.json
+```
+
+Exit 0 means every voting judge returned `MERGE-QUALITY`, with no blockers and
+clean isolation. Exit 1 means the work is not ready. Read the consensus
+findings first: the gate groups findings when two or more judge names flag the same file and line.
+
+## Rules that keep the review blind
+
+1. **Do not anchor the judges.** Keep `--title` and `--description` neutral
+   and factual. No "this is ready", no "I already tested this", no hint about
+   which answer you want, no mention of which model wrote it.
+2. **Do not add context on the side.** Judges get the neutral opener, the
+   rubric, and the pack. Do not paste your conversation, your plan, or your
+   own review into the pack or the title.
+3. **Do not bypass the checks.** `--allow-same-vendor` exists for cases the
+   user explicitly accepts; it is recorded in the report and shown in the
+   scorecard. Do not pass it on your own initiative.
+4. **Do not edit a pack after packing.** `verify-pack` checks the manifest
+   checksums, and `run` refuses a pack that fails the leak check.
+5. **Report the result as it is.** Give the user the gate outcome and the
+   findings, including the ones you disagree with. Say so if a judge failed.
+
+## After the gate
+
+- On failure, fix the blockers and consensus findings, then pack again and
+  rerun. A new pack is required because the diff changed.
+- If you believe a finding is wrong, say why with evidence and let the user
+  decide. Do not drop it silently.
+- `cleanroom gate --report <json> --format markdown` prints a scorecard you can paste into a
+  PR comment. Check free-text findings for identifying details before sharing.
+
+## Reference
+
+| Need | Command |
+| --- | --- |
+| Check a pack for leaks | `cleanroom verify-pack <dir> [--redact <literal>]` |
+| Stricter gate | `cleanroom gate --report <json> --fail-on-should --min-score 7` |
+| Offline dry run | `cleanroom run --pack <dir> --judges mock --rubric pr` |
+| Any other model CLI | `--judges local@vendor --custom-cmd local="my-llm --prompt {prompt_file}"` |
+| Pick a model | `--model codex=<model-id>` |
+| Project rubric | put `rubrics/<name>.md` in the repo, then `--rubric <name>` |
+
+Exit codes for every command: 0 success, 1 a check failed, 2 usage error.
+
+## Manual review workflow
+
+Use the following protocol when coordinating the reviewers yourself. The CLI
+runs its own [rubrics](rubrics/) and records scratch-directory checks.
 
 ### 0. Fix Known Issues First (Pre-Cleanroom Hygiene)
 Before spending blind reviewer rounds, fix already-known bugs, lint/build failures, and outstanding PR comments, and run relevant local checks. Spend cleanroom seats finding *unknown* blind spots, not issues you already knew about. (Skip this only if the user explicitly wants to discard the current approach or audit a live snapshot as-is.)

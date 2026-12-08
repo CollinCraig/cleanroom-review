@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cleanroom-review"
+version = "0.1.0"
+description = "Blind, vendor-rotated cold reviews: redact a change into a pack, run independent judges, gate on the result."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "cleanroom-review contributors" }]
+keywords = ["code-review", "llm", "redaction", "cli", "agent-skill"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+cleanroom = "cleanroom.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/CollinCraig/cleanroom-review"
+Issues = "https://github.com/CollinCraig/cleanroom-review/issues"
+
+# Editable installs use a plain .pth entry for src/, so
+# `pip install --no-build-isolation -e .` needs nothing beyond hatchling.
+[tool.hatch.build]
+dev-mode-dirs = ["src"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cleanroom"]
+
+# The top-level rubrics/ directory is the single source of truth. It is copied
+# into the wheel as cleanroom/builtin_rubrics at build time, so the two cannot drift.
+[tool.hatch.build.targets.wheel.force-include]
+"rubrics" = "cleanroom/builtin_rubrics"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "rubrics", "presets", "tests", "README.md", "SKILL.md", "LICENSE", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "RUF"]
