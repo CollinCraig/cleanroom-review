@@ -1,5 +1,7 @@
 # cleanroom-review
 
+[![CI](https://github.com/CollinCraig/cleanroom-review/actions/workflows/ci.yml/badge.svg)](https://github.com/CollinCraig/cleanroom-review/actions/workflows/ci.yml)
+
 Blind, vendor-rotated cold reviews for diffs and documents.
 
 `cleanroom` packs a change into a redacted bundle, hands it to judges from

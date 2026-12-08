@@ -129,6 +129,12 @@ def test_license_is_mit_with_the_project_copyright():
 
 
 @needs_checkout
+def test_discoverable_skill_matches_root_skill():
+    skill = REPO / ".agents" / "skills" / "cleanroom-review" / "SKILL.md"
+    assert skill.read_bytes() == (REPO / "SKILL.md").read_bytes()
+
+
+@needs_checkout
 def test_skill_frontmatter_and_agent_list():
     text = (REPO / "SKILL.md").read_text(encoding="utf-8")
     assert text.startswith("---\nname: cleanroom-review\n")

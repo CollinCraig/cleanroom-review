@@ -12,7 +12,7 @@ and Gemini. Other judges need a custom command.
 
 Use the CLI workflow below for machine-readable reports and a pass/fail gate.
 For web chats, portfolio reviews, or a hybrid upstream PR panel, use the
-[manual review workflow](#manual-review-workflow) and its [presets](presets/).
+[manual review workflow](#manual-review-workflow) and its [presets](https://github.com/CollinCraig/cleanroom-review/tree/main/presets/).
 
 ## When to use it
 
@@ -118,7 +118,7 @@ Exit codes for every command: 0 success, 1 a check failed, 2 usage error.
 ## Manual review workflow
 
 Use the following protocol when coordinating the reviewers yourself. The CLI
-runs its own [rubrics](rubrics/) and records scratch-directory checks.
+runs its own [rubrics](https://github.com/CollinCraig/cleanroom-review/tree/main/rubrics/) and records scratch-directory checks.
 
 ### 0. Fix Known Issues First (Pre-Cleanroom Hygiene)
 Before spending blind reviewer rounds, fix already-known bugs, lint/build failures, and outstanding PR comments, and run relevant local checks. Spend cleanroom seats finding *unknown* blind spots, not issues you already knew about. (Skip this only if the user explicitly wants to discard the current approach or audit a live snapshot as-is.)
@@ -150,10 +150,10 @@ Give every static blind seat the **exact same neutral prompt** and **only** what
 - **PRs:** Always supply the **exact verbatim `git diff`** + commit messages + issue text + PR title/body rather than paraphrased summaries or live PR URLs (live URLs expose author handles, existing comments, and bot reviews). When orchestrating through agent/JSON tool parameters, pass `git diff` as a generated read-only file attachment (or verify raw escape sequences stay intact), because JSON string transport can silently unescape `\uXXXX` literals into raw Unicode and trigger false-positive static findings.
 - **Writing:** Paste the full sanitized draft inline without local file paths or outline notes.
 - **Sites / UI:** Pass the public URL (with explicit read-only URL-fetch permission) or rendered HTML/CSS + screenshots (desktop & mobile, light & dark) via a read-only input path outside the cleanroom dir.
-- **Persona:** Use one realistic, skeptical cold persona shared across all seats for code PRs, writing, and repo audits (canonical prompt templates live in [`presets/`](presets/)). For **portfolio, profile, and career-facing reviews**, assign each blind vendor seat a **distinct hiring-role lens** matching the user's target tracks (for example: software/autonomy engineer, hardware/systems/flight-test engineer, and technical recruiter/hiring manager) instead of identical generic reviewers, because identical personas repeat surface feedback and miss role-specific gaps. Keep author-family exclusion intact for voting seats (any authoring-family role lens runs only as a separate non-voting control), and require each seat to score out of 10 for its role track and return both concrete fixes and high-leverage next projects to reach 10/10 (see [`presets/site-portfolio.md`](presets/site-portfolio.md)).
+- **Persona:** Use one realistic, skeptical cold persona shared across all seats for code PRs, writing, and repo audits (canonical prompt templates live in [`presets/`](https://github.com/CollinCraig/cleanroom-review/tree/main/presets/)). For **portfolio, profile, and career-facing reviews**, assign each blind vendor seat a **distinct hiring-role lens** matching the user's target tracks (for example: software/autonomy engineer, hardware/systems/flight-test engineer, and technical recruiter/hiring manager) instead of identical generic reviewers, because identical personas repeat surface feedback and miss role-specific gaps. Keep author-family exclusion intact for voting seats (any authoring-family role lens runs only as a separate non-voting control), and require each seat to score out of 10 for its role track and return both concrete fixes and high-leverage next projects to reach 10/10 (see [`presets/site-portfolio.md`](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/site-portfolio.md)).
 
 ### 4. Require Structured, Falsifiable Output
-Each preset in [`presets/`](presets/) is canonical for its domain and requires:
+Each preset in [`presets/`](https://github.com/CollinCraig/cleanroom-review/tree/main/presets/) is canonical for its domain and requires:
 1. **Honest scope & context disclosure (2 lines):** What the seat actually fetched/executed vs. only inspected statically (never imply runtime verification when reading static text), **plus** any harness-injected context visible beyond the prompt reported **by category** (e.g., *"user-level skills, extra directories"*; never echo identifying local paths).
 2. **Hard verdict + score out of 10:** Use the preset's canonical 3-tier scale (`MERGE-QUALITY` / `REQUEST-CHANGES` / `CLOSE IT`; `PUBLISH-READY` / `GOOD-WITH-EDITS` / `REWRITE`; `CREDIBLE & REAL` / `PROMISING-WITH-SLOP` / `VAPORWARE-RISK`; or `LEAN & HIGH-SIGNAL` / `NEEDS-WEEDING` / `OVER-CONSTRAINED`). Top tier requires zero blockers and zero shoulds. If a seat gives no score, record `no score`; never invent one.
 3. **Severity-tagged finding ledger:** `F1 [blocker|should|nit] <file/section:line> <evidence-backed claim>. Fix: <minimal fix>` (`F1, F2, ...`). Definitions: **`blocker`** = must fix before shipping; **`should`** = concrete gap worth fixing; **`nit`** = optional polish. Empty ledger is valid when clean.
@@ -163,7 +163,7 @@ Each preset in [`presets/`](presets/) is canonical for its domain and requires:
 
 ### 4b. Hybrid 2-Tier & Optional Modes
 Keep the default single-pass cleanroom fast and simple:
-- **Hybrid 2-Tier Mode** *(recommended default for upstream code PRs; runs in Round 1, does not consume an extra round)*: Split your non-author vendor panel into **Seat A (Pure Blind Static, 0 tools)** receiving only the verbatim `git diff`, issue text, and PR body in an empty dir, plus **Seat B (Read-Only Upstream Context)** given read-only tools strictly on the **target repository and public upstream GitHub** (target issue, recent maintainer PRs, CI workflows, `CONTRIBUTING.md`, `AGENTS.md`, and surrounding callers), with writes, external actions, memory saves, and all personal/ops files still strictly forbidden. Report Seat A and Seat B separately with each seat's exact observed tool scope (see [`presets/code-pr.md`](presets/code-pr.md)).
+- **Hybrid 2-Tier Mode** *(recommended default for upstream code PRs; runs in Round 1, does not consume an extra round)*: Split your non-author vendor panel into **Seat A (Pure Blind Static, 0 tools)** receiving only the verbatim `git diff`, issue text, and PR body in an empty dir, plus **Seat B (Read-Only Upstream Context)** given read-only tools strictly on the **target repository and public upstream GitHub** (target issue, recent maintainer PRs, CI workflows, `CONTRIBUTING.md`, `AGENTS.md`, and surrounding callers), with writes, external actions, memory saves, and all personal/ops files still strictly forbidden. Report Seat A and Seat B separately with each seat's exact observed tool scope (see [`presets/code-pr.md`](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/code-pr.md)).
 - **Blind A/B mode** *(redesigns, copy rewrites, README refreshes; does not consume an extra round)*: Pass old vs. new unlabeled as `Option A` / `Option B` using the standard read-only opener (randomize which is `Option A` across the run, keeping the same labeling across seats or noting the assignment) and require a forced-choice pick with evidence.
 - **Cold Stranger Checkout** *(public repos/packages; runs alongside Round 1, does not consume an extra round)*: Run one seat in a disposable credential-free container/VM (recommended for untrusted install steps) with an amended opener: *`Clone only the supplied public URL into a throwaway temp directory outside this workspace and follow the README for 5 minutes. Keep all other cleanroom rules: do NOT modify the cleanroom workspace, do NOT write/post externally, do NOT save memories, and do NOT read local repos or other sessions.`* Report runtime findings separately from static seats.
 - **Stage-2 Blind Cross-Exam** *(only on sharp high-stakes splits; counts as Round 2)*: After Round 1 finishes with zero cross-talk, launch fresh sessions with an amended opener permitting them to read *only* the anonymized opposing Round 1 verdicts pasted inline for one citation-backed rebuttal. Preserve Round 1 verdicts intact, label rebuttals as **informed follow-ups** (not independent blind votes), and hand any unresolved split to the human.
@@ -181,11 +181,11 @@ Keep the default single-pass cleanroom fast and simple:
 5. **Never auto-publish, auto-push, or auto-close external items** based on a Cleanroom Review. Return findings and proposed actions for explicit human approval.
 
 ## Presets
-Ready-to-use cold-reviewer rubrics and standalone copy-paste prompts live in [`presets/`](presets/):
-- [`presets/code-pr.md`](presets/code-pr.md): Open-source PR diffs, descriptions, and commit hygiene
-- [`presets/site-portfolio.md`](presets/site-portfolio.md): Landing pages, personal sites, and UI refreshes
-- [`presets/writing.md`](presets/writing.md): Technical essays, blog posts, READMEs, and RFCs
-- [`presets/repo-gardening.md`](presets/repo-gardening.md): Auditing stale guardrails, instruction files, and CI/script bloat
+Ready-to-use cold-reviewer rubrics and standalone copy-paste prompts live in [`presets/`](https://github.com/CollinCraig/cleanroom-review/tree/main/presets/):
+- [`presets/code-pr.md`](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/code-pr.md): Open-source PR diffs, descriptions, and commit hygiene
+- [`presets/site-portfolio.md`](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/site-portfolio.md): Landing pages, personal sites, and UI refreshes
+- [`presets/writing.md`](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/writing.md): Technical essays, blog posts, READMEs, and RFCs
+- [`presets/repo-gardening.md`](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/repo-gardening.md): Auditing stale guardrails, instruction files, and CI/script bloat
 
 ## Verification
 A Cleanroom Review succeeded when:

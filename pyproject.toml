@@ -50,7 +50,7 @@ packages = ["src/cleanroom"]
 "rubrics" = "cleanroom/builtin_rubrics"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "rubrics", "presets", "tests", "README.md", "SKILL.md", "LICENSE", "pyproject.toml"]
+include = ["src", "rubrics", "presets", "tests", "README.md", "SKILL.md", ".agents/skills/cleanroom-review/SKILL.md", "llms.txt", "LICENSE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

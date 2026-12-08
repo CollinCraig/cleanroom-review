@@ -1,0 +1,39 @@
+# cleanroom-review
+
+Install with Python 3.10 or later:
+
+    pip install git+https://github.com/CollinCraig/cleanroom-review.git
+    cleanroom --help
+
+Pack a document, verify it, run an offline review, and check the verdict:
+
+    cleanroom pack --files README.md --output .cleanroom/pack
+    cleanroom verify-pack .cleanroom/pack
+    cleanroom run --pack .cleanroom/pack --judges mock --rubric pr
+    cleanroom gate --report .cleanroom/pack/cleanroom-report.json
+
+The CLI redacts Git diffs or documents, checks the pack for leaks, and runs
+each judge in an empty scratch directory. The gate evaluates the report.
+For live judges, install and authenticate the selected vendor CLI. Use
+`--author-vendor` with `cleanroom run` to exclude the author's vendor.
+
+## Repository guide
+
+- `.agents/skills/cleanroom-review/SKILL.md` is the discoverable copy of the root `SKILL.md`.
+- `src/cleanroom/cli.py` defines the commands. In the same directory, `pack.py` builds packs, `run.py` coordinates judges, and `gate.py` evaluates reports.
+- `rubrics/` contains CLI rubrics. `presets/` contains standalone review prompts.
+- `pyproject.toml` defines packaging and development dependencies. The license is MIT (see `LICENSE`).
+
+## Verification
+
+From a source checkout:
+
+    pip install -e ".[dev]" hatchling
+    ruff check .
+    ruff format --check .
+    pytest -v
+
+GitHub Actions runs these checks on Ubuntu with Python 3.10 and 3.12.
+Tests cover unit behavior, offline CLI flows, wheel contents, and byte-for-byte
+skill parity. Adapter tests use local stand-ins. Live external model API calls
+are outside CI coverage.
