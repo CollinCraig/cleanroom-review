@@ -29,6 +29,16 @@ class Evaluation:
     rows: list[dict] = field(default_factory=list)
     voting: int = 0
 
+    def to_dict(self) -> dict:
+        return {
+            "passed": self.passed,
+            "verdict": "PASS" if self.passed else "FAIL",
+            "reasons": self.reasons,
+            "voting_judges": self.voting,
+            "consensus": self.consensus,
+            "judges": self.rows,
+        }
+
 
 def load_report(path: Path) -> dict:
     path = Path(path)
@@ -38,9 +48,54 @@ def load_report(path: Path) -> dict:
         report = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as exc:
         raise CleanroomError(f"report is not valid JSON: {exc}") from exc
-    if not isinstance(report, dict) or not isinstance(report.get("judges"), list):
-        raise CleanroomError("report has no 'judges' list; is this a cleanroom report?")
+    validate_report(report)
     return report
+
+
+def _malformed(detail: str) -> CleanroomError:
+    return CleanroomError(f"malformed report: {detail}", code="malformed_report")
+
+
+def validate_report(report: object) -> None:
+    """Reject a report the gate cannot evaluate, so bad input is never a gate result."""
+    if not isinstance(report, dict) or not isinstance(report.get("judges"), list):
+        raise CleanroomError(
+            "report has no 'judges' list; is this a cleanroom report?", code="malformed_report"
+        )
+    for section in ("pack", "rubric", "vendor_rotation"):
+        if not isinstance(report.get(section, {}), dict | None):
+            raise _malformed(f"'{section}' must be an object")
+    for index, judge in enumerate(report["judges"]):
+        where = f"judges[{index}]"
+        if not isinstance(judge, dict):
+            raise _malformed(f"{where} must be an object")
+        if not isinstance(judge.get("name"), str) or not judge["name"]:
+            raise _malformed(f"{where} has no name")
+        for key in ("status", "verdict", "error", "summary", "vendor"):
+            if not isinstance(judge.get(key), str | None):
+                raise _malformed(f"{where}.{key} must be a string or null")
+        score = judge.get("score")
+        if isinstance(score, bool) or not isinstance(score, int | float | None):
+            raise _malformed(f"{where}.score must be a number or null")
+        if not isinstance(judge.get("isolation_receipt"), dict | None):
+            raise _malformed(f"{where}.isolation_receipt must be an object or null")
+        findings = judge.get("findings")
+        if not isinstance(findings, list | None):
+            raise _malformed(f"{where}.findings must be a list")
+        for number, finding in enumerate(findings or []):
+            spot = f"{where}.findings[{number}]"
+            if not isinstance(finding, dict):
+                raise _malformed(f"{spot} must be an object")
+            if not isinstance(finding.get("severity"), str | None):
+                raise _malformed(f"{spot}.severity must be a string or null")
+            if not isinstance(finding.get("file"), str | None):
+                raise _malformed(f"{spot}.file must be a string or null")
+            line = finding.get("line")
+            if isinstance(line, bool) or not isinstance(line, int | None):
+                raise _malformed(f"{spot}.line must be an integer or null")
+        for key in ("parse_warnings", "strengths"):
+            if not isinstance(judge.get(key), list | None):
+                raise _malformed(f"{where}.{key} must be a list")
 
 
 def _normalize_file(name: str) -> str:

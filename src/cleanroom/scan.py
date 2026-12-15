@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from cleanroom.errors import CleanroomError
+from cleanroom.identity import IdentityScanner
 from cleanroom.patterns import PLACEHOLDER_RE, Rule, default_leak_rules
 
 MANIFEST_NAME = "manifest.json"
@@ -74,11 +75,20 @@ def scan_line(line: str, rules: Iterable[Rule]) -> list[tuple[int, Rule]]:
     return hits
 
 
-def _check_integrity(pack_dir: Path) -> list[LeakFinding]:
+def _check_integrity(
+    pack_dir: Path, require_manifest: bool, expect_manifest_sha256: str | None
+) -> list[LeakFinding]:
     """Compare packed files against the checksums recorded in the manifest."""
     manifest_path = pack_dir / MANIFEST_NAME
     if not manifest_path.is_file():
+        if require_manifest or expect_manifest_sha256:
+            return [LeakFinding(MANIFEST_NAME, 0, 0, "integrity", "integrity.manifest-missing")]
         return []
+    if expect_manifest_sha256 and (
+        sha256_file(manifest_path) != expect_manifest_sha256.strip().lower()
+    ):
+        # The manifest vouches for every other file, so nothing below can be trusted.
+        return [LeakFinding(MANIFEST_NAME, 0, 0, "integrity", "integrity.manifest-hash-mismatch")]
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         entries = manifest["files"]
@@ -101,26 +111,42 @@ def scan_pack(
     pack_dir: Path,
     extra_rules: Iterable[Rule] = (),
     *,
+    identity: IdentityScanner | None = None,
     check_integrity: bool = True,
+    require_manifest: bool = False,
+    expect_manifest_sha256: str | None = None,
 ) -> ScanResult:
-    """Scan every file under `pack_dir`, including file names, for leaks."""
+    """Scan every file under `pack_dir`, including file names, for leaks.
+
+    `identity` adds the independent identity scan. A pack on disk does not
+    record whose identity was removed, so only the caller can supply it.
+    """
     pack_dir = Path(pack_dir)
     if not pack_dir.is_dir():
         raise CleanroomError(f"pack directory not found: {pack_dir}")
     rules = [*default_leak_rules(), *extra_rules]
-    result = ScanResult(rules=len(rules))
+    result = ScanResult(rules=len(rules) + (len(identity) if identity else 0))
+
+    def identity_hits(rel: str, number: int, line: str) -> None:
+        if identity is None:
+            return
+        for column, rule_id in identity.scan_line(line):
+            result.findings.append(LeakFinding(rel, number, column, "identity", rule_id))
+
     files = sorted(path for path in pack_dir.rglob("*") if path.is_file())
     for path in files:
         rel = path.relative_to(pack_dir).as_posix()
         result.files_scanned += 1
         for column, rule in scan_line(rel, rules):
             result.findings.append(LeakFinding(rel, 0, column, rule.category, rule.rule_id))
+        identity_hits(rel, 0, rel)
         text = path.read_bytes().decode("utf-8", errors="replace")
         for number, line in enumerate(text.splitlines(), start=1):
             for column, rule in scan_line(line, rules):
                 result.findings.append(
                     LeakFinding(rel, number, column, rule.category, rule.rule_id)
                 )
+            identity_hits(rel, number, line)
     if check_integrity:
-        result.findings.extend(_check_integrity(pack_dir))
+        result.findings.extend(_check_integrity(pack_dir, require_manifest, expect_manifest_sha256))
     return result

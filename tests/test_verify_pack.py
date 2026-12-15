@@ -18,6 +18,10 @@ BEARER = "Authorization: Bearer " + "eyJhbGciOi" + "JIUzI1NiIsInR5cCI6IkpXVCJ9"
 PRIVATE_KEY = "-----BEGIN " + "RSA PRIVATE KEY-----"
 API_ASSIGNMENT = 'api_key = "' + "9f8e7d6c5b4a3f2e1d0c" + '"'
 ENV_ASSIGNMENT = "export DB_PASSWORD=" + "hunter2hunter2hunter2"
+STRIPE_KEY = "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc"
+SLACK_TOKEN = "xox" + "b-" + "2048273645-918273645564-AbCdEfGhIjKl"
+GOOGLE_KEY = "AIza" + "SyD4" + "x9Kq2LmN8pQrS7tUvW1yZ3aBcD5eFgH"
+JWT = ".".join(["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0NTYifQ", "c2lnbmF0dXJlLXZhbHVl"])
 
 LEAKS = [
     ("email", "email.address", "reach me at dana@example.com"),
@@ -32,6 +36,10 @@ LEAKS = [
     ("secret", "secret.bearer-token", BEARER),
     ("secret", "secret.key-assignment", API_ASSIGNMENT),
     ("secret", "secret.env-assignment", ENV_ASSIGNMENT),
+    ("secret", "secret.stripe-key", f"key {STRIPE_KEY}"),
+    ("secret", "secret.slack-token", f"token {SLACK_TOKEN}"),
+    ("secret", "secret.google-api-key", f"key {GOOGLE_KEY}"),
+    ("secret", "secret.jwt", f"session {JWT}"),
 ]
 
 
@@ -65,7 +73,10 @@ def test_json_report_has_locations_but_no_matched_text(pack_dir, cli):
     inject(pack_dir, f"owner dana@example.com token {GITHUB_TOKEN}")
     code, stdout, _ = cli("verify-pack", pack_dir, "--json")
     assert code == 1
-    payload = json.loads(stdout)
+    envelope = json.loads(stdout)
+    assert envelope["ok"] is False and envelope["exit_code"] == 1
+    assert envelope["error"]["code"] == "leak_found"
+    payload = envelope["data"]
     assert payload["clean"] is False
     assert payload["files_scanned"] == 5
     found = {(f["file"], f["line"], f["category"], f["rule"]) for f in payload["findings"]}
@@ -125,9 +136,9 @@ def test_tampered_or_missing_packed_file_fails_integrity(pack_dir, cli):
 
 def test_verify_pack_works_on_a_plain_directory(tmp_path, cli):
     (tmp_path / "note.md").write_text("nothing to see\n", encoding="utf-8")
-    assert cli("verify-pack", tmp_path)[0] == 0
+    assert cli("verify-pack", tmp_path, "--no-manifest")[0] == 0
     (tmp_path / "note.md").write_text("mail kim@example.com\n", encoding="utf-8")
-    assert cli("verify-pack", tmp_path)[0] == 1
+    assert cli("verify-pack", tmp_path, "--no-manifest")[0] == 1
 
 
 def test_verify_pack_usage_errors(tmp_path, cli):
@@ -152,5 +163,34 @@ def test_ordinary_code_does_not_trip_secret_rules():
         ".sk-folding-cube-spinner-container { color: red; }",
         "Bearer authentication is described in the documentation",
         "sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "risk_level = sk_live_mode_enabled_for_checkout",
+        "xoxo-and-other-greetings-in-the-readme",
+        "const AIzaExample = load()",
     ):
         assert scan_line(line, rules) == [], line
+
+
+def test_missing_manifest_is_a_finding_not_a_clean_pack(pack_dir, cli):
+    (pack_dir / "manifest.json").unlink()
+    code, stdout, _ = cli("verify-pack", pack_dir)
+    assert code == 1
+    assert "manifest.json:0:0: [integrity] integrity.manifest-missing" in stdout
+
+
+def test_manifest_hash_can_be_pinned(pack_dir, cli):
+    import hashlib
+
+    good = hashlib.sha256((pack_dir / "manifest.json").read_bytes()).hexdigest()
+    assert cli("verify-pack", pack_dir, "--expect-manifest-sha256", good)[0] == 0
+    code, stdout, _ = cli("verify-pack", pack_dir, "--expect-manifest-sha256", "0" * 64)
+    assert code == 1 and "integrity.manifest-hash-mismatch" in stdout
+    assert cli("verify-pack", pack_dir, "--expect-manifest-sha256", "nothex")[0] == 2
+
+
+def test_verify_pack_looks_for_a_named_author_in_any_spelling(pack_dir, cli):
+    assert cli("verify-pack", pack_dir, "--author", "Dana Whitlock")[0] == 0
+    inject(pack_dir, "ping @danawhitlock or see code.example.org/dwhitlock/tool")
+    code, stdout, _ = cli("verify-pack", pack_dir, "--author", "Dana Whitlock")
+    assert code == 1
+    assert "context/extra.txt:2:" in stdout and "[identity] identity.handle-" in stdout
+    assert "whitlock" not in stdout.lower()

@@ -25,6 +25,33 @@ STATUS_TIMEOUT = "timeout"
 MOCK_CONFIG_ENV = "CLEANROOM_MOCK_CONFIG"
 PLACEHOLDERS = ("{prompt_file}", "{pack_dir}", "{scratch_dir}", "{rubric}")
 
+# Judges do not inherit the caller's environment. They get the variables a CLI
+# needs to start and find its own login, plus the credentials for its own vendor.
+# Anything else (other vendors' keys, cloud credentials, tokens) is withheld
+# unless the operator passes it with --pass-env.
+BASE_ENV = frozenset(
+    {
+        "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+        "TEMP", "TMP", "TMPDIR",
+        "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+        "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+        "USER", "USERNAME", "LOGNAME", "SHELL", "TERM", "LANG", "LANGUAGE", "TZ",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+        "NO_COLOR",
+    }
+)  # fmt: skip
+BASE_ENV_PREFIXES = ("LC_",)
+ADAPTER_ENV_PREFIXES = {
+    "claude": ("ANTHROPIC_", "CLAUDE_"),
+    "codex": ("OPENAI_", "CODEX_"),
+    "gemini": ("GEMINI_", "GOOGLE_"),
+    "custom": (),
+    "mock": (),
+}
+
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*$")
 _GEMINI_INSTRUCTION = "Review the pack provided on stdin and reply in the required output format."
 
@@ -41,6 +68,7 @@ class RunContext:
     stage_dir: Path
     timeout: float
     mock_config: dict = field(default_factory=dict)
+    pass_env: tuple[str, ...] = ()
 
 
 @dataclass
@@ -49,6 +77,21 @@ class RunnerResult:
     output: str = ""
     error: str | None = None
     exit_code: int | None = None
+    # What was actually launched, for the report. Empty for the in-process mock.
+    argv: list[str] = field(default_factory=list)
+    env_names: list[str] = field(default_factory=list)
+
+
+def judge_env(adapter: str, pass_env: tuple[str, ...] = ()) -> dict[str, str]:
+    """The allowlisted environment a judge process is started with."""
+    prefixes = BASE_ENV_PREFIXES + ADAPTER_ENV_PREFIXES.get(adapter, ())
+    extra = {name.upper() for name in pass_env}
+    env: dict[str, str] = {}
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if upper in BASE_ENV or upper in extra or upper.startswith(prefixes):
+            env[name] = value
+    return env
 
 
 def validate_model(model: str) -> str:
@@ -93,8 +136,23 @@ def _tail(text: str, limit: int = 1500) -> str:
     return text if len(text) <= limit else "..." + text[-limit:]
 
 
-def run_process(argv: list[str], stdin_text: str, cwd: Path, timeout: float) -> RunnerResult:
+def run_process(
+    argv: list[str],
+    stdin_text: str,
+    cwd: Path,
+    timeout: float,
+    env: dict[str, str] | None = None,
+) -> RunnerResult:
     """Run one judge process with the scratch directory as its working directory."""
+    result = _run_process(argv, stdin_text, cwd, timeout, env)
+    result.argv = list(argv)
+    result.env_names = sorted(env) if env is not None else []
+    return result
+
+
+def _run_process(
+    argv: list[str], stdin_text: str, cwd: Path, timeout: float, env: dict[str, str] | None
+) -> RunnerResult:
     executable = shutil.which(argv[0])
     if executable is None:
         return RunnerResult(STATUS_ERROR, error=f"executable not found on PATH: {argv[0]}")
@@ -103,6 +161,7 @@ def run_process(argv: list[str], stdin_text: str, cwd: Path, timeout: float) -> 
         proc = subprocess.Popen(
             [executable, *argv[1:]],
             cwd=str(cwd),
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -152,7 +211,12 @@ def _run_claude(judge: Judge, ctx: RunContext) -> RunnerResult:
         *_model_args(judge, "--model"),
         *judge.extra_args,
     ]
-    return run_process(argv, ctx.prompt, ctx.scratch_dir, ctx.timeout)
+    return _launch(judge, ctx, argv)
+
+
+def _launch(judge: Judge, ctx: RunContext, argv: list[str]) -> RunnerResult:
+    env = judge_env(judge.adapter, ctx.pass_env)
+    return run_process(argv, ctx.prompt, ctx.scratch_dir, ctx.timeout, env)
 
 
 def _run_codex(judge: Judge, ctx: RunContext) -> RunnerResult:
@@ -166,6 +230,9 @@ def _run_codex(judge: Judge, ctx: RunContext) -> RunnerResult:
         "--sandbox",
         "read-only",
         "--ephemeral",
+        # Keep the user's config.toml and project rule files out of the review.
+        "--ignore-user-config",
+        "--ignore-rules",
         "--color",
         "never",
         "--output-last-message",
@@ -174,20 +241,28 @@ def _run_codex(judge: Judge, ctx: RunContext) -> RunnerResult:
         *judge.extra_args,
         "-",
     ]
-    result = run_process(argv, ctx.prompt, ctx.scratch_dir, ctx.timeout)
+    result = _launch(judge, ctx, argv)
     if last_message.is_file():
         message = last_message.read_text(encoding="utf-8", errors="replace")
         if message.strip() and result.status != STATUS_TIMEOUT and result.exit_code == 0:
-            return RunnerResult(STATUS_OK, output=message, exit_code=0)
+            return RunnerResult(
+                STATUS_OK, output=message, exit_code=0, argv=result.argv, env_names=result.env_names
+            )
     return result
 
 
 def _run_gemini(judge: Judge, ctx: RunContext) -> RunnerResult:
     # Headless mode: the prompt flag is appended to the pack read from stdin.
+    # Extensions and MCP servers are switched off: "none" is the CLI's documented
+    # value for no extensions, and no configured MCP server carries this name.
     argv = [
         "gemini",
         "--approval-mode",
         "plan",
+        "--extensions",
+        "none",
+        "--allowed-mcp-server-names",
+        "cleanroom-none",
         "--output-format",
         "text",
         *_model_args(judge, "--model"),
@@ -195,7 +270,7 @@ def _run_gemini(judge: Judge, ctx: RunContext) -> RunnerResult:
         "--prompt",
         _GEMINI_INSTRUCTION,
     ]
-    return run_process(argv, ctx.prompt, ctx.scratch_dir, ctx.timeout)
+    return _launch(judge, ctx, argv)
 
 
 def _unquote(token: str) -> str:
@@ -232,7 +307,7 @@ def _run_custom(judge: Judge, ctx: RunContext) -> RunnerResult:
         argv.append(token)
     argv += judge.extra_args
     # The prompt is always offered on stdin too, for commands that prefer a pipe.
-    return run_process(argv, ctx.prompt, ctx.scratch_dir, ctx.timeout)
+    return _launch(judge, ctx, argv)
 
 
 def _run_mock(judge: Judge, ctx: RunContext) -> RunnerResult:

@@ -43,6 +43,8 @@ Add `.cleanroom/` to your `.gitignore`. `pack` writes the redacted bundle and le
 CLIs you name (`codex`, `gemini`, `claude`) installed and signed in. `gate`
 exits 0 on pass and 1 on fail.
 
+`cleanroom selftest` checks an installation offline in under a second.
+
 To try it with no model access at all:
 
 ```
@@ -90,8 +92,34 @@ different vendors can share blind spots.
 
 ## Commands
 
-Every command exits 0 on success, 1 when a check fails, and 2 on a usage or
-input error.
+Every command uses the same exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Pass: the command did its job and every check passed |
+| 1 | A check ran and failed: a leak was found, the gate failed, a judge did not complete |
+| 2 | Bad input: wrong arguments, an unreadable report, or a pack that must not be used |
+| 3 | Internal error in cleanroom itself (set `CLEANROOM_DEBUG=1` for a traceback) |
+
+Every command also accepts `--json`. It prints one envelope on stdout and
+moves all human-readable text to stderr:
+
+```json
+{
+  "schema": "cleanroom.gate/1",
+  "command": "gate",
+  "ok": false,
+  "exit_code": 1,
+  "data": {"passed": false, "verdict": "FAIL", "reasons": ["1 blocker finding(s)"]},
+  "error": {"code": "gate_failed", "message": "1 blocker finding(s)"}
+}
+```
+
+`data` is the command's result and is present on failed checks too. `error`
+is `null` on success. Its `code` is stable: `usage`, `bad_input`,
+`leak_found`, `pack_not_clean`, `path_escape`, `malformed_report`,
+`judge_failed`, `gate_failed`, `selftest_failed`, `internal_error`. Usage
+errors produce an envelope as well.
 
 ### `cleanroom pack [rev_range]`
 
@@ -110,7 +138,8 @@ What gets replaced:
 
 | Found in the input | Becomes |
 | --- | --- |
-| Author and committer names of the packed commits, `user.name`, names in `Signed-off-by` style trailers (the trailer lines themselves are dropped) | `[REDACTED_AUTHOR]` |
+| Names: `user.name`, `--author`, and the author, committer, and `Signed-off-by` style trailer names of the packed commits (the trailer lines themselves are dropped), plus each word of a multi-word name | `[REDACTED_AUTHOR]` |
+| Other spellings of those people and of you: handles derived from a name (`janetester`, `jane-tester`, `jtester`), email local parts, the owner in your git remote URLs, your login name, and your host name | `[REDACTED_IDENTITY]` |
 | Email addresses | `[REDACTED_EMAIL]` |
 | `C:\Users\<name>\...`, `/home/<name>/...`, `/Users/<name>/...`, forward-slash and escaped variants, and the current home directory | `[REDACTED_PATH]` |
 | The current branch, refs named in the range, and those names wherever they appear in the text | `[REDACTED_BRANCH]` |
@@ -121,10 +150,40 @@ Diff hunk headers (`@@ -1,5 +1,7 @@`) are never altered. Common branch names
 such as `main` are redacted where the pack states its source, but not inside
 code, so `int main()` survives.
 
-Redaction is mechanical and has limits. It does not know your GitHub handle,
-your employer, or a project codename unless you pass them with `--redact`.
-It does not remove secrets: if the diff contains a token or private key, the
-built-in leak scan fails the pack with exit 1 so you can fix the source.
+**Who may change code.** Commit metadata is written by whoever made the
+change under review, so it is not allowed to decide what the judges see. A
+commit author named `eval` must not be able to blank out a call to `eval`.
+The rule:
+
+| Source of the name | Commit messages, title, description | Diff and `--files` content |
+| --- | --- | --- |
+| `--author NAME` | replaced | replaced, exactly as typed |
+| Your git config, remote owner, login, host name | replaced | replaced, unless the value reads as code (`eval`, `subprocess.run`, `shell_exec`) |
+| Commit author, committer, trailers, and their email handles | replaced | never replaced |
+
+After redaction a second, independent scan searches the whole pack for every
+one of those spellings with plain string matching. It shares no regex with
+the redactor. If a name from commit metadata still sits in the code, the pack
+fails with exit 1 and an `[identity]` finding that gives the location and
+never the matched text. You then decide:
+
+- `--author "Dana Whitlock"` redacts that name everywhere.
+- `--trust-commit-authors` does the same for every commit author and email handle.
+- `--not-identity tester` says a token is an ordinary word: never redact or flag it.
+
+The artifact tells the judges how many identity placeholders sit inside code
+lines, and the manifest records the same count.
+
+Redaction is mechanical and has limits. It derives the usual spellings of a
+name, but it does not know an unrelated handle, your employer, or a project
+codename unless you pass them with `--author` or `--redact`. Bare code words
+(`max`, `long`) and role mailboxes (`work`, `dev`) are not treated as
+identity, and neither is the project's own name. It does not remove secrets:
+if the diff contains a token or private key, the built-in leak scan fails the
+pack with exit 1 so you can fix the source.
+
+A symlink or junction inside a `--files` folder that leads outside that
+folder is refused with exit 2. Links that stay inside it are packed.
 
 The pack directory:
 
@@ -138,14 +197,24 @@ The pack directory:
 
 `manifest.json` never stores `--redact` strings, regexes, discovered names,
 or any redacted value. It also records the redacted title, source details, file sizes, checksums, and scan status.
+`pack` prints the manifest's own SHA-256. Pass it to `run` or `verify-pack`
+with `--expect-manifest-sha256` to prove the pack was not edited in between.
 
 ### `cleanroom verify-pack <pack_dir>`
 
 Scans every file (and file name) in the directory for email addresses, user
 home paths, and common secret shapes: private key headers, `ghp_` and
-`github_pat_` tokens, `sk-` keys, `AKIA` access key IDs, bearer tokens, and
+`github_pat_` tokens, `sk-` keys, Stripe `sk_live_` keys, Slack `xox` tokens,
+Google `AIza` keys, JSON Web Tokens, `AKIA` access key IDs, bearer tokens, and
 key or password assignments. Add `--redact` and `--redact-regex` to check for
 your own strings. It also compares each file against the manifest checksums.
+A missing manifest is a finding; use `--no-manifest` to scan a plain
+directory.
+
+A pack does not record whose identity was removed, so `verify-pack` cannot
+look for names by itself. Pass `--author "Jane Tester"` to search for that
+name and its common spellings. The full identity scan runs inside `pack`,
+where the names are known, and its result is stored in the manifest.
 
 Findings print as `file:line:column: [category] rule`. The matched text is
 never printed. `--json` gives the same data for scripts.
@@ -158,19 +227,50 @@ cleanroom run --pack <dir> --judges codex,gemini --rubric pr --author-vendor ant
 
 In order, `run`:
 
-1. Leak-scans the pack and stops with exit 1 if anything is found.
+1. Refuses the pack with exit 2 unless its manifest records a clean leak
+   check, every file matches its checksum, and a fresh scan finds nothing.
+   `--allow-unclean-pack` overrides the first condition only.
 2. Maps each judge to a vendor and stops if one matches `--author-vendor`.
 3. Creates a new empty scratch directory per judge and confirms it is empty.
-4. Starts each judge with that directory as its working directory. The prompt
-   (neutral opener, rubric, `artifact.md`) arrives on stdin, or as a read-only
-   file outside the scratch directory for custom commands.
+4. Starts each judge with that directory as its working directory and an
+   allowlisted environment. The prompt (neutral opener, rubric, `artifact.md`)
+   arrives on stdin, or as a read-only file outside the scratch directory for
+   custom commands.
 5. Lists the scratch directory afterwards and records an isolation receipt.
 6. Parses each response and writes the report.
+
+**Prompt delimiters.** The rubric and the pack are fenced by marker lines
+that carry a random token generated for each run, and the judge is told that
+only markers with that token are real. Pack content cannot contain a valid
+end marker. If the pack holds text that imitates a marker, the report counts
+it under `preflight.delimiter_lookalikes` and adds a warning.
+
+**What isolation means here.** It is not an OS sandbox. Each judge:
+
+- starts in an empty directory, checked before and after the run;
+- receives only basic system variables (`PATH`, home and temp locations,
+  locale, proxy and certificate settings) plus its own vendor's variables
+  (`ANTHROPIC_*` and `CLAUDE_*`, `OPENAI_*` and `CODEX_*`, `GEMINI_*` and
+  `GOOGLE_*`). Other tokens and cloud credentials in your shell are withheld.
+  Use `--pass-env NAME` to let one through;
+- is started with its own CLI's lock-down flags (see Judge adapters).
+
+The judge process still runs as you. It can read your home directory, where
+its own login lives, unless its CLI stops it, and a custom command gets
+whatever that command does. For a hard boundary, run `cleanroom run` inside a
+container or VM. On Windows the default scratch location is inside your user
+profile, so its path contains your account name; set `--scratch-root` or
+`CLEANROOM_SCRATCH_ROOT` to move it. The report records
+`preflight.scratch_under_home`, and for each judge the command line that was
+run (with local paths replaced) and the names, never the values, of the
+environment variables it received.
 
 Judges run in parallel; use `--sequential` to run them one at a time and
 `--timeout <seconds>` (default 600) to bound each one. A judge that fails or
 times out is recorded with `status: error` or `status: timeout`. Nothing is
-substituted for it. `run` exits 1 if any judge did not complete.
+substituted for it. `run` exits 1 if any judge did not complete. A CLI that
+rejects a lock-down flag fails that way too, so an old judge CLI cannot run
+unprotected without you noticing.
 
 **Vendor rotation.** `claude` is `anthropic`, `codex` is `openai`, `gemini` is
 `google`. `--author-vendor` accepts those vendor names or the tool names. A
@@ -188,6 +288,7 @@ none), `findings` with `severity`, `file`, `line`, `claim`, and `fix`,
 
 ```json
 {
+  "scope": "working-directory-only",
   "scratch_id": "cleanroom-judge-k2x9",
   "clean_before": true,
   "clean_after": false,
@@ -196,6 +297,9 @@ none), `findings` with `severity`, `file`, `line`, `claim`, and `fix`,
   "kept": false
 }
 ```
+
+The receipt proves what its `scope` says: the working directory was empty
+before and after. It says nothing about what else the judge read.
 
 The CLI scrubs recognized email addresses and home paths from judge output.
 Inspect the report before sharing it.
@@ -213,6 +317,11 @@ The gate fails if any voting judge:
 
 and if any judge left files in its scratch directory.
 
+Judges do not always lead with the severity tag. `- app.py:4 [blocker] ...`
+and `- **Blocker** app.py:5 ...` both count as blockers, and an untagged
+finding that calls itself a blocker is counted as one, with a parse warning.
+A report the gate cannot read is exit 2, never a pass or a fail.
+
 | Flag | Effect |
 | --- | --- |
 | `--fail-on-should` | Also fail on `should` findings |
@@ -221,6 +330,21 @@ and if any judge left files in its scratch directory.
 | `--non-voting <judge>` | Show a judge but leave it out of pass/fail |
 | `--format terminal\|markdown\|both` | Output style (default `terminal`) |
 | `--output-md <path>` | Write the Markdown scorecard to a file |
+
+### `cleanroom selftest`
+
+Packs, scans, runs a mock judge on, and gates a built-in fixture. It plants
+an identity and a secret that must be caught, checks that a name from commit
+metadata cannot alter code, that the prompt end marker cannot be forged, and
+that an unclean pack is refused. It needs no network, model, or git, and
+finishes in about a second. Each check has a stable id:
+
+```
+cleanroom selftest --json
+```
+
+A check that cannot run on the machine (symlinks on Windows without the
+privilege) is reported as `skip`. Any `fail` makes the command exit 1.
 
 ### `cleanroom rubrics list` and `cleanroom rubrics show <name>`
 
@@ -256,8 +380,8 @@ appended to the prompt for you.
 | Judge | Vendor | Invocation |
 | --- | --- | --- |
 | `claude` | anthropic | `claude -p` in restricted, safe mode with no MCP servers and no session saved |
-| `codex` | openai | `codex exec` with a read-only sandbox, ephemeral session |
-| `gemini` | google | `gemini --prompt` in plan (read-only) approval mode |
+| `codex` | openai | `codex exec` with a read-only sandbox and an ephemeral session, ignoring the user's `config.toml` and rule files |
+| `gemini` | google | `gemini --prompt` in plan (read-only) approval mode with extensions and MCP servers switched off |
 | `mock` | mock | In-process and deterministic; no network |
 | custom | you declare it | Any command you give with `--custom-cmd` |
 

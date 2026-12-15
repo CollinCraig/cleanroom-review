@@ -207,7 +207,7 @@ def test_run_aborts_on_a_leaky_pack_before_invoking_judges(pack_dir, cli):
     code, _, stderr = cli(
         *run_args(pack_dir, "--judges", "mock"), "--mock-config", '{"mock": {"write_file": "x"}}'
     )
-    assert code == 1
+    assert code == 2  # an unusable pack is bad input, not a failed review
     assert "pre-flight leak check failed" in stderr and "no judge was run" in stderr
     assert "artifact.md:1:6: [email] email.address" in stderr
     assert "dana" not in stderr
@@ -230,6 +230,7 @@ def test_clean_run_produces_an_honest_isolation_receipt(pack_dir, tmp_path, cli)
     receipt = judge(report_of(pack_dir), "mock")["isolation_receipt"]
     assert receipt["scratch_id"].startswith("cleanroom-judge-")
     assert receipt == {
+        "scope": "working-directory-only",
         "scratch_id": receipt["scratch_id"],
         "clean_before": True,
         "clean_after": True,

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from cleanroom import __version__, gitutil
 from cleanroom.errors import CleanroomError
+from cleanroom.identity import IdentityBuilder, IdentityScanner, ambient_handles
 from cleanroom.redact import PLACEHOLDERS, Redactor
 from cleanroom.scan import MANIFEST_NAME, ScanResult, scan_pack, sha256_file
 
@@ -35,6 +36,14 @@ class PackOptions:
     redact_regex: list[str] = field(default_factory=list)
     title: str | None = None
     description: str | None = None
+    # Names the operator vouches for; redacted everywhere, exactly as given.
+    authors: list[str] = field(default_factory=list)
+    # Tokens the operator declares are not identities; never redacted or flagged.
+    not_identity: list[str] = field(default_factory=list)
+    # Let names from commit metadata be replaced inside code as well as prose.
+    trust_commit_authors: bool = False
+    # Read git config, remotes, login name, and host name as identity sources.
+    ambient_identity: bool = True
 
 
 @dataclass
@@ -43,6 +52,7 @@ class PackResult:
     manifest: dict
     scan: ScanResult
     skipped_files: int = 0
+    manifest_sha256: str = ""
 
 
 def _fence(content: str) -> str:
@@ -70,15 +80,34 @@ def _prepare_output(output: Path | None) -> Path:
     return output
 
 
+def _require_inside(child: Path, root: Path, raw: str) -> None:
+    """Refuse a path that a symlink or junction carries outside the folder that was named."""
+    try:
+        child.resolve().relative_to(root)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise CleanroomError(
+            f"--files {raw}: {child.name} resolves outside the named location "
+            "(symlink or junction); refusing to pack it",
+            code="path_escape",
+        ) from exc
+
+
 def _expand_files(paths: list[str]) -> list[Path]:
     found: list[Path] = []
     for raw in paths:
         path = Path(raw)
         if path.is_dir():
+            root = path.resolve()
             for child in sorted(path.rglob("*")):
-                if child.is_file() and not _SKIP_DIRS.intersection(child.parts):
+                if _SKIP_DIRS.intersection(child.relative_to(path).parts):
+                    continue
+                if child.is_symlink() or child.is_file():
+                    _require_inside(child, root, raw)
+                if child.is_file():
                     found.append(child)
         elif path.is_file():
+            if path.is_symlink():
+                _require_inside(path, path.parent.resolve(), raw)
             found.append(path)
         else:
             raise CleanroomError(f"--files path not found: {raw}")
@@ -149,6 +178,7 @@ def _render_artifact(
     commits: list[tuple[str, str]],
     diff: str,
     context: list[tuple[str, str]],
+    code_identity_redactions: int = 0,
 ) -> str:
     out = [
         f"# Review pack: {title}",
@@ -158,6 +188,7 @@ def _render_artifact(
         f"{PLACEHOLDERS['author']}. Judge the material, not its origin.",
         "",
         f"Source: {source_line}",
+        f"Identity placeholders inside code lines: {code_identity_redactions}",
         "",
     ]
     if description:
@@ -194,16 +225,30 @@ def build_pack(options: PackOptions) -> PackResult:
     if (options.rev_range or options.staged) and not in_repo:
         raise CleanroomError(f"not a git repository: {repo} (use --files outside git)")
 
-    authors: set[str] = set()
+    # A project cannot hide its own name from a review of its own code, so that
+    # name is never an identity signal, even when a login or mailbox matches it.
+    project = gitutil.project_names(repo) if in_repo and options.ambient_identity else []
+    identity = IdentityBuilder(ignore=[*options.not_identity, *project])
+    for author in options.authors:
+        if not author.strip():
+            raise CleanroomError("--author name must not be empty")
+        identity.add_name(author, trusted=True, explicit=True)
     branches: set[str] = set()
     extra_counts = {"branch": 0, "ref": 0}
     raw_diff = ""
     raw_commits: list[tuple[str, str]] = []
     range_label: str | None = None
 
-    name = gitutil.config_user_name(repo if repo.is_dir() else Path.cwd())
-    if name:
-        authors.add(name)
+    if options.ambient_identity:
+        # The operator's own git config and machine are theirs to vouch for.
+        config_dir = repo if repo.is_dir() else Path.cwd()
+        identity.add_name(gitutil.config_user_name(config_dir), trusted=True)
+        identity.add_email(gitutil.config_user_email(config_dir), trusted=True)
+        for kind, token in ambient_handles():
+            identity.add_handle(token, kind, trusted=True)
+        if in_repo:
+            for owner in gitutil.remote_owners(repo):
+                identity.add_handle(owner, "remote-owner", trusted=True)
     if in_repo:
         branch = gitutil.current_branch(repo)
         if branch:
@@ -211,10 +256,15 @@ def build_pack(options: PackOptions) -> PackResult:
 
     if options.rev_range:
         raw_diff = gitutil.diff_range(repo, options.rev_range)
+        # Commit metadata is written by whoever made the change under review.
+        # Unless the operator opts in, those names are replaced in prose only.
+        trusted = options.trust_commit_authors
         for commit in gitutil.log_range(repo, options.rev_range):
-            authors.update(filter(None, (commit.author, commit.committer)))
-            body, trailer_names = gitutil.strip_identity_lines(commit.body)
-            authors.update(trailer_names)
+            body, trailer_names, trailer_emails = gitutil.strip_identity_lines(commit.body)
+            for name in (commit.author, commit.committer, *trailer_names):
+                identity.add_name(name, trusted=trusted)
+            for email in (commit.author_email, commit.committer_email, *trailer_emails):
+                identity.add_email(email, trusted=trusted)
             raw_commits.append((commit.subject, body))
         range_label = _describe_range(repo, options.rev_range, branches, extra_counts)
         mode = "range"
@@ -224,8 +274,9 @@ def build_pack(options: PackOptions) -> PackResult:
     else:
         mode = "files"
 
+    signals = identity.signals()
     redactor = Redactor(
-        authors=authors,
+        signals=signals,
         branches=branches,
         literals=options.redact,
         regexes=options.redact_regex,
@@ -248,9 +299,12 @@ def build_pack(options: PackOptions) -> PackResult:
         raise CleanroomError("nothing to pack: the diff is empty and no context files were read")
 
     diff = redactor.redact(raw_diff) if raw_diff.strip() else ""
-    commits = [(redactor.redact(subject), redactor.redact(body)) for subject, body in raw_commits]
-    title = redactor.redact(options.title.strip()) if options.title else DEFAULT_TITLE
-    description = redactor.redact(options.description) if options.description else None
+    commits = [
+        (redactor.redact(subject, prose=True), redactor.redact(body, prose=True))
+        for subject, body in raw_commits
+    ]
+    title = redactor.redact(options.title.strip(), prose=True) if options.title else DEFAULT_TITLE
+    description = redactor.redact(options.description, prose=True) if options.description else None
 
     if mode == "range":
         source_line = f"git revision range {range_label} ({len(commits)} commit(s))"
@@ -270,7 +324,9 @@ def build_pack(options: PackOptions) -> PackResult:
     for rel, content in context:
         _write(pack_dir / CONTEXT_DIR / rel, content)
         written.append(f"{CONTEXT_DIR}/{rel}")
-    artifact = _render_artifact(title, description, source_line, commits, diff, context)
+    artifact = _render_artifact(
+        title, description, source_line, commits, diff, context, redactor.code_identity_redactions
+    )
     _write(pack_dir / ARTIFACT_NAME, artifact)
     written.insert(0, ARTIFACT_NAME)
 
@@ -294,8 +350,13 @@ def build_pack(options: PackOptions) -> PackResult:
             "skipped_binary_files": skipped,
         },
         "redactions": counts,
+        "code_line_identity_redactions": redactor.code_identity_redactions,
         "redaction_rules": {
             "author_names": redactor.author_count,
+            "identity_signals": redactor.signal_count,
+            "explicit_authors": len(options.authors),
+            "not_identity": len(options.not_identity),
+            "trusted_commit_authors": options.trust_commit_authors,
             "branch_names": redactor.branch_count,
             "custom_literals": redactor.literal_count,
             "custom_regexes": redactor.regex_count,
@@ -315,7 +376,7 @@ def build_pack(options: PackOptions) -> PackResult:
         _write(pack_dir / MANIFEST_NAME, json.dumps(manifest, indent=2) + "\n")
 
     write_manifest()
-    scan = scan_pack(pack_dir, redactor.leak_rules())
+    scan = scan_pack(pack_dir, redactor.leak_rules(), identity=IdentityScanner(signals))
     manifest["leak_check"] = {
         "status": "clean" if scan.clean else "failed",
         "findings": len(scan.findings),
@@ -323,4 +384,10 @@ def build_pack(options: PackOptions) -> PackResult:
         "rules": scan.rules,
     }
     write_manifest()
-    return PackResult(pack_dir=pack_dir, manifest=manifest, scan=scan, skipped_files=skipped)
+    return PackResult(
+        pack_dir=pack_dir,
+        manifest=manifest,
+        scan=scan,
+        skipped_files=skipped,
+        manifest_sha256=sha256_file(pack_dir / MANIFEST_NAME),
+    )

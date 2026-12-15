@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from cleanroom.identity import BOUNDARY_ALNUM, BOUNDARY_WORD, Signal
 from cleanroom.patterns import (
     EMAIL_RE,
     HOME_PATH_RE,
@@ -18,10 +19,12 @@ from cleanroom.patterns import (
     home_dir_pattern,
 )
 
-CATEGORIES = ("author", "email", "path", "branch", "ref", "custom")
+CATEGORIES = ("author", "identity", "email", "path", "branch", "ref", "custom")
+IDENTITY_CATEGORIES = ("author", "identity")
 
 PLACEHOLDERS = {
     "author": "[REDACTED_AUTHOR]",
+    "identity": "[REDACTED_IDENTITY]",
     "email": "[REDACTED_EMAIL]",
     "path": "[REDACTED_PATH]",
     "branch": "[REDACTED_BRANCH]",
@@ -85,17 +88,46 @@ def _clean_names(names: Iterable[str], generic: frozenset[str]) -> list[str]:
     return sorted(seen.values(), key=lambda value: (-len(value), value))
 
 
+def _signal_regexes(signals: Iterable[Signal]) -> list[tuple[str, re.Pattern[str]]]:
+    """One alternation per (category, boundary), longest spelling first."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for signal in signals:
+        groups.setdefault((signal.category, signal.boundary), []).append(signal.text)
+    compiled = []
+    for (category, boundary), texts in sorted(groups.items()):
+        body = "|".join(
+            r"\s+".join(re.escape(part) for part in text.split())
+            for text in sorted(set(texts), key=lambda value: (-len(value), value))
+        )
+        if boundary == BOUNDARY_WORD:
+            pattern = rf"(?<!\w)(?:{body})(?!\w)"
+        elif boundary == BOUNDARY_ALNUM:
+            pattern = rf"(?<![^\W_])(?:{body})(?![^\W_])"
+        else:
+            pattern = rf"(?:{body})"
+        compiled.append((category, re.compile(pattern, re.IGNORECASE)))
+    return compiled
+
+
 class Redactor:
     """Applies every redaction rule and counts what it replaced.
 
     Rules never rewrite an existing placeholder and never touch the structural
     part of a unified diff hunk header. Matching is per line.
+
+    Text is redacted either as code (the default: diffs, files, file names) or
+    as prose (`prose=True`: commit messages, title, description). Identity
+    signals with `in_code=False` come from commit metadata, which the author of
+    the change controls; they are replaced in prose only, so they can never
+    blank out code. `authors` is for names the caller vouches for and applies
+    everywhere.
     """
 
     def __init__(
         self,
         *,
         authors: Iterable[str] = (),
+        signals: Iterable[Signal] = (),
         branches: Iterable[str] = (),
         literals: list[str] | None = None,
         regexes: list[str] | None = None,
@@ -103,6 +135,11 @@ class Redactor:
         tracker_refs: bool = True,
     ) -> None:
         self.counts: dict[str, int] = dict.fromkeys(CATEGORIES, 0)
+        # Identity replacements made inside code, reported to the judges.
+        self.code_identity_redactions = 0
+        signals = list(signals)
+        self._signal_names = sum(1 for signal in signals if signal.kind == "name")
+        self.signal_count = len(signals)
         self._author_names = _clean_names(authors, GENERIC_AUTHOR_NAMES)
         self._branch_names = [
             name for name in _clean_names(branches, frozenset()) if not is_generic_branch(name)
@@ -132,30 +169,39 @@ class Redactor:
             self._stages.append(("path", self._home_re, True))
         self._stages.append(("path", HOME_PATH_RE, True))
         self._stages += [("author", regex, False) for regex in self._author_res]
+        self._stages += [
+            (category, regex, False)
+            for category, regex in _signal_regexes(s for s in signals if s.in_code)
+        ]
         self._stages += [("branch", regex, False) for regex in self._branch_res]
         if tracker_refs:
             self._stages += [("ref", regex, False) for regex in REF_RES]
+        # Prose additionally gets the signals that must stay out of code.
+        self._prose_stages = self._stages + [
+            (category, regex, False)
+            for category, regex in _signal_regexes(s for s in signals if not s.in_code)
+        ]
 
     @property
     def author_count(self) -> int:
-        return len(self._author_names)
+        return len(self._author_names) + self._signal_names
 
     @property
     def branch_count(self) -> int:
         return len(self._branch_names)
 
-    def redact(self, text: str) -> str:
+    def redact(self, text: str, *, prose: bool = False) -> str:
         """Redact multi-line text, preserving diff hunk headers verbatim."""
         out: list[str] = []
         for line in text.splitlines(keepends=True):
             header = HUNK_HEADER_RE.match(line)
             if header:
-                out.append(header.group(1) + self._redact_segment(line[header.end(1) :]))
+                out.append(header.group(1) + self._redact_segment(line[header.end(1) :], prose))
             else:
-                out.append(self._redact_segment(line))
+                out.append(self._redact_segment(line, prose))
         return "".join(out)
 
-    def _redact_segment(self, segment: str) -> str:
+    def _redact_segment(self, segment: str, prose: bool = False) -> str:
         if not segment.strip():
             return segment
         # Existing placeholders are passed through untouched, which keeps
@@ -163,10 +209,10 @@ class Redactor:
         parts = PLACEHOLDER_RE.split(segment)
         for index in range(0, len(parts), 2):
             if parts[index]:
-                parts[index] = self._redact_plain(parts[index])
+                parts[index] = self._redact_plain(parts[index], prose)
         return "".join(parts)
 
-    def _redact_plain(self, text: str) -> str:
+    def _redact_plain(self, text: str, prose: bool = False) -> str:
         """Replace every match, merging overlaps so no fragment is left behind.
 
         All stages match against the original text. Where matches from
@@ -174,7 +220,8 @@ class Redactor:
         labeled by the longest match (earlier stages win ties).
         """
         spans: list[tuple[int, int, int, str]] = []
-        for priority, (category, pattern, keep_punctuation) in enumerate(self._stages):
+        stages = self._prose_stages if prose else self._stages
+        for priority, (category, pattern, keep_punctuation) in enumerate(stages):
             for match in pattern.finditer(text):
                 start, end = match.span()
                 if keep_punctuation:
@@ -203,6 +250,8 @@ class Redactor:
             out.append(text[cursor:start])
             out.append(PLACEHOLDERS[category])
             self.counts[category] += 1
+            if not prose and category in IDENTITY_CATEGORIES:
+                self.code_identity_redactions += 1
             cursor = end
         out.append(text[cursor:])
         return "".join(out)

@@ -43,6 +43,16 @@ _SEVERITY_RE = re.compile(
     r"|(?P<c>" + _SEVERITY_WORD + r")\s*[:" + _DASHES + r"])\s*[:" + _DASHES + r"]?\s*",
     re.IGNORECASE,
 )
+# A bracketed or parenthesized tag anywhere near the start: "app.py:4 [blocker] ...".
+_TAG_ANYWHERE_RE = re.compile(
+    r"\s*(?:\[\s*(?P<a>" + _SEVERITY_WORD + r")\s*\]|\(\s*(?P<b>" + _SEVERITY_WORD + r")\s*\))"
+    r"\s*[:" + _DASHES + r"]?\s*",
+    re.IGNORECASE,
+)
+# A bare severity word that leads the finding with no punctuation: "Blocker app.py:5 ...".
+_BARE_LEADING_RE = re.compile(r"^(?P<w>blocker|should[- ]fix|nit(?:pick)?)\s+", re.IGNORECASE)
+_BLOCKER_WORD_RE = re.compile(r"\bblockers?\b", re.IGNORECASE)
+_TAG_WINDOW = 80
 _PATH_CHARS = r"A-Za-z0-9_./\\@+~\[\]-"
 _LOCATION_RE = re.compile(
     r"^(?P<file>[" + _PATH_CHARS + r"]+):(?P<line>\d+)(?:[" + _DASHES + r"](?P<end>\d+))?(?::\d+)?"
@@ -93,11 +103,33 @@ def _bullet_items(lines: list[str]) -> list[str]:
         if bullet and base_indent is None:
             base_indent = indent
         top_level = bullet is not None and indent <= (base_indent or 0)
-        if top_level or not items or _SEVERITY_RE.match(cleaned):
+        if top_level or not items or (bullet and _find_severity(cleaned)[0]):
             items.append(cleaned)
         else:
             items[-1] = f"{items[-1]} {cleaned}"
     return [item for item in items if item]
+
+
+def _find_severity(text: str) -> tuple[str | None, str]:
+    """Find the severity tag wherever the judge put it. Returns (severity, remaining text).
+
+    Judges do not reliably lead with the tag. "app.py:4 [blocker] ..." and
+    "Blocker app.py:5 ..." are blockers and must not slip through as untagged.
+    """
+    match = _SEVERITY_RE.match(text)
+    if match:
+        word = match.group("a") or match.group("b") or match.group("c")
+        return _normalize_severity(word), text[match.end() :]
+    tag = _TAG_ANYWHERE_RE.search(text, 0, _TAG_WINDOW)
+    if tag:
+        rest = (text[: tag.start()] + " " + text[tag.end() :]).strip()
+        return _normalize_severity(tag.group("a") or tag.group("b")), rest
+    bare = _BARE_LEADING_RE.match(text)
+    if bare:
+        rest = text[bare.end() :]
+        if _LOCATION_RE.match(rest) or _FILE_ONLY_RE.match(rest):
+            return _normalize_severity(bare.group("w")), rest
+    return None, text
 
 
 def parse_finding(item: str) -> tuple[dict | None, str | None]:
@@ -106,13 +138,14 @@ def parse_finding(item: str) -> tuple[dict | None, str | None]:
     if _NONE_RE.match(text):
         return None, None
     warning = None
-    severity = None
-    match = _SEVERITY_RE.match(text)
-    if match:
-        severity = _normalize_severity(match.group("a") or match.group("b") or match.group("c"))
-        text = text[match.end() :]
-    else:
-        warning = "finding without a recognizable severity tag"
+    severity, text = _find_severity(text)
+    if severity is None:
+        if _BLOCKER_WORD_RE.search(text):
+            # Fail closed: an untagged finding that calls itself a blocker is one.
+            severity = "blocker"
+            warning = "untagged finding mentions a blocker; counted as a blocker"
+        else:
+            warning = "finding without a recognizable severity tag"
 
     file = line = end_line = None
     location = _LOCATION_RE.match(text)
@@ -223,7 +256,7 @@ def parse_review(text: str) -> dict:
         items = [
             item
             for item in _bullet_items(text.splitlines())
-            if re.match(r"^[\[(]\s*(?:" + _SEVERITY_WORD + r")\s*[\])]", item, re.IGNORECASE)
+            if _TAG_ANYWHERE_RE.search(item, 0, _TAG_WINDOW)
         ]
         warnings.append(
             f"no FINDINGS section found; recovered {len(items)} tagged finding(s) from the text"

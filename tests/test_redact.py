@@ -172,7 +172,15 @@ def test_redaction_is_idempotent_and_counts_each_replacement_once():
     once = redactor.redact("Jane Tester <jane@example.com> fixed #5 in /home/jane/x")
     assert once == "[REDACTED_AUTHOR] <[REDACTED_EMAIL]> fixed [REDACTED_REF] in [REDACTED_PATH]"
     counts = dict(redactor.counts)
-    assert counts == {"author": 1, "email": 1, "path": 1, "branch": 0, "ref": 1, "custom": 0}
+    assert counts == {
+        "author": 1,
+        "identity": 0,
+        "email": 1,
+        "path": 1,
+        "branch": 0,
+        "ref": 1,
+        "custom": 0,
+    }
     assert redactor.redact(once) == once
     assert redactor.counts == counts
 

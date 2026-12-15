@@ -47,6 +47,9 @@ def isolated_environment(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(base / "xdg"))
     monkeypatch.delenv("CLEANROOM_MOCK_CONFIG", raising=False)
+    monkeypatch.delenv("CLEANROOM_SCRATCH_ROOT", raising=False)
+    # The login and host name of whoever runs the tests must not decide their outcome.
+    monkeypatch.setattr("cleanroom.pack.ambient_handles", lambda: [])
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         monkeypatch.delenv(name, raising=False)
 

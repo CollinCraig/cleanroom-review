@@ -13,14 +13,25 @@ Pack a document, verify it, run an offline review, and check the verdict:
     cleanroom gate --report .cleanroom/pack/cleanroom-report.json
 
 The CLI redacts Git diffs or documents, checks the pack for leaks, and runs
-each judge in an empty scratch directory. The gate evaluates the report.
+each judge in an empty scratch directory with a reduced environment. That is
+not an OS sandbox. The gate evaluates the report.
+
+For agents:
+
+- Exit codes: 0 pass, 1 a check failed (leak, gate, judge), 2 bad input or an
+  unusable pack, 3 internal error.
+- Add `--json` to any command for one envelope on stdout:
+  `{"schema", "command", "ok", "exit_code", "data", "error": {"code", "message"}}`.
+  Human-readable text moves to stderr.
+- `cleanroom selftest --json` checks the installation offline in about a second.
+- `run` refuses (exit 2) a pack whose manifest is not marked clean.
 For live judges, install and authenticate the selected vendor CLI. Use
 `--author-vendor` with `cleanroom run` to exclude the author's vendor.
 
 ## Repository guide
 
 - `.agents/skills/cleanroom-review/SKILL.md` is the discoverable copy of the root `SKILL.md`.
-- `src/cleanroom/cli.py` defines the commands. In the same directory, `pack.py` builds packs, `run.py` coordinates judges, and `gate.py` evaluates reports.
+- `src/cleanroom/cli.py` defines the commands. In the same directory, `pack.py` builds packs, `identity.py` derives and independently scans for identity spellings, `run.py` coordinates judges, `gate.py` evaluates reports, and `selftest.py` holds the offline checks.
 - `rubrics/` contains CLI rubrics. `presets/` contains standalone review prompts.
 - `pyproject.toml` defines packaging and development dependencies. The license is MIT (see `LICENSE`).
 
@@ -32,6 +43,7 @@ From a source checkout:
     ruff check .
     ruff format --check .
     pytest -v
+    cleanroom selftest
 
 GitHub Actions runs these checks on Ubuntu with Python 3.10 and 3.12.
 Tests cover unit behavior, offline CLI flows, wheel contents, and byte-for-byte

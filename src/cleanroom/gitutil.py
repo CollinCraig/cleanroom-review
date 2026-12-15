@@ -17,7 +17,11 @@ _RECORD = "\x1e"
 IDENTITY_LINE_RE = re.compile(
     r"^[ \t]*(?:[A-Za-z][A-Za-z-]*-by|Cc|Author|Committer|From)[ \t]*:.*$", re.IGNORECASE
 )
-_IDENTITY_NAME_RE = re.compile(r":[ \t]*(?P<name>[^<>]+?)[ \t]*<[^>]*>[ \t]*$")
+_IDENTITY_NAME_RE = re.compile(r":[ \t]*(?P<name>[^<>]+?)[ \t]*<(?P<email>[^>]*)>[ \t]*$")
+_REMOTE_URL_RE = re.compile(
+    r"^(?:[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]+@)?[^/]+/|(?:[^@/\\:]+@)?[^/\\:]{2,}:(?![/\\]))"
+    r"(?P<path>.+?)(?:\.git)?/?$"
+)
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,8 @@ class Commit:
     committer: str
     subject: str
     body: str
+    author_email: str = ""
+    committer_email: str = ""
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -62,6 +68,51 @@ def config_user_name(path: Path) -> str:
         return ""
 
 
+def config_user_email(path: Path) -> str:
+    try:
+        return git(path, "config", "user.email", check=False).strip()
+    except CleanroomError:
+        return ""
+
+
+def parse_remote_owners(url: str) -> list[str]:
+    """Owner and group segments of a hosted remote URL; nothing for local paths."""
+    match = _REMOTE_URL_RE.match(url.strip())
+    if not match:
+        return []
+    segments = [part for part in match.group("path").split("/") if part]
+    return segments[:-1]
+
+
+def parse_remote_name(url: str) -> str:
+    """Repository name of a hosted remote URL, or "" for local paths."""
+    match = _REMOTE_URL_RE.match(url.strip())
+    if not match:
+        return ""
+    segments = [part for part in match.group("path").split("/") if part]
+    return segments[-1] if segments else ""
+
+
+def _remote_urls(repo: Path) -> list[str]:
+    try:
+        raw = git(repo, "config", "--get-regexp", r"^remote\..*\.url$", check=False)
+    except CleanroomError:
+        return []
+    return [line.partition(" ")[2] for line in raw.splitlines()]
+
+
+def remote_owners(repo: Path) -> list[str]:
+    """Every account or organization named in this repository's remote URLs."""
+    return sorted({owner for url in _remote_urls(repo) for owner in parse_remote_owners(url)})
+
+
+def project_names(repo: Path) -> list[str]:
+    """What the project itself is called: its remote repository names and its folder."""
+    names = {parse_remote_name(url) for url in _remote_urls(repo)}
+    names.add(repo_root(repo).name)
+    return sorted(name for name in names if name)
+
+
 def current_branch(repo: Path) -> str:
     return git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False).strip()
 
@@ -89,14 +140,17 @@ def diff_staged(repo: Path) -> str:
 def log_range(repo: Path, rev_range: str) -> list[Commit]:
     """Commits reachable from the range head but not its base, oldest first."""
     base, _separator, head = split_range(rev_range)
-    fmt = _RECORD + _FIELD.join(["%an", "%cn", "%s", "%b"])
+    fmt = _RECORD + _FIELD.join(["%an", "%cn", "%ae", "%ce", "%s", "%b"])
     raw = git(repo, "log", "--no-color", "--reverse", f"--format={fmt}", f"{base}..{head}", "--")
     commits: list[Commit] = []
     for record in raw.split(_RECORD):
         if not record.strip():
             continue
-        fields = [*record.split(_FIELD), "", "", "", ""][:4]
-        commits.append(Commit(fields[0].strip(), fields[1].strip(), fields[2].strip(), fields[3]))
+        fields = [*record.split(_FIELD), "", "", "", "", "", ""][:6]
+        author, committer, author_email, committer_email, subject = (
+            field.strip() for field in fields[:5]
+        )
+        commits.append(Commit(author, committer, subject, fields[5], author_email, committer_email))
     return commits
 
 
@@ -124,15 +178,18 @@ def resolve_ref_names(repo: Path, rev: str) -> tuple[str, list[str]]:
     return "ref", sorted(names)
 
 
-def strip_identity_lines(text: str) -> tuple[str, list[str]]:
-    """Drop identity trailers from commit text and return the names they carried."""
+def strip_identity_lines(text: str) -> tuple[str, list[str], list[str]]:
+    """Drop identity trailers from commit text; return the names and emails they carried."""
     kept: list[str] = []
     names: list[str] = []
+    emails: list[str] = []
     for line in text.splitlines():
         if IDENTITY_LINE_RE.match(line):
             found = _IDENTITY_NAME_RE.search(line)
             if found:
                 names.append(found.group("name").strip())
+                if "@" in found.group("email"):
+                    emails.append(found.group("email").strip())
             continue
         kept.append(line)
-    return "\n".join(kept).strip(), names
+    return "\n".join(kept).strip(), names, emails

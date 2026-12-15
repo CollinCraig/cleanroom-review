@@ -1,7 +1,9 @@
 """Detection patterns shared by the redactor and the leak scanner.
 
 Keeping one definition per pattern means `pack` can never redact with a looser
-rule than `verify-pack` scans with.
+rule than `verify-pack` scans with. Identity signals are the exception: they
+are checked a second time by `cleanroom.identity.IdentityScanner`, which does
+not use these regexes at all.
 """
 
 from __future__ import annotations
@@ -109,6 +111,23 @@ _SECRET_RULES = (
         _whole_match_random,
     ),
     Rule("secret", "secret.aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    Rule(
+        "secret",
+        "secret.stripe-key",
+        re.compile(r"(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
+        _whole_match_random,
+    ),
+    Rule("secret", "secret.slack-token", re.compile(r"\bxox[abeoprs]-[0-9]{8,}-[A-Za-z0-9-]{8,}")),
+    Rule(
+        "secret",
+        "secret.google-api-key",
+        re.compile(r"\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])"),
+    ),
+    Rule(
+        "secret",
+        "secret.jwt",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    ),
     Rule(
         "secret",
         "secret.bearer-token",

@@ -86,6 +86,8 @@ def test_builtin_adapters_run_non_interactively_with_model_overrides(pack_dir, f
         "gemini=gemini-test-model",
         "--judge-args",
         "claude=--effort high",
+        "--pass-env",
+        "FAKE_CLI_LOG",
     )
     assert code == 0, stderr
     report = load_json(pack_dir / "cleanroom-report.json")
@@ -132,7 +134,17 @@ def test_builtin_adapters_run_non_interactively_with_model_overrides(pack_dir, f
 
 
 def test_adapters_without_model_override_pass_no_model_flag(pack_dir, fake_clis, cli):
-    code, _, stderr = cli("run", "--pack", pack_dir, "--judges", "codex,gemini", "--rubric", "pr")
+    code, _, stderr = cli(
+        "run",
+        "--pack",
+        pack_dir,
+        "--judges",
+        "codex,gemini",
+        "--rubric",
+        "pr",
+        "--pass-env",
+        "FAKE_CLI_LOG",
+    )
     assert code == 0, stderr
     for tool in ("codex", "gemini"):
         assert "--model" not in load_json(fake_clis / f"{tool}.json")["args"]

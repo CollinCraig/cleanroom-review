@@ -37,7 +37,7 @@ def user_rubrics_dir() -> Path:
 def listing(cli, *flags) -> dict[str, dict]:
     code, stdout, _ = cli("rubrics", "list", "--json", *flags)
     assert code == 0
-    return {entry["name"]: entry for entry in json.loads(stdout)}
+    return {entry["name"]: entry for entry in json.loads(stdout)["data"]["rubrics"]}
 
 
 def test_five_builtin_rubrics_are_found(project, cli):

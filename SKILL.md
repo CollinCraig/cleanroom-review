@@ -48,9 +48,13 @@ cleanroom pack origin/main..HEAD --output .cleanroom/pack --title "Short neutral
 - Use `--staged` for uncommitted staged work, or `--files a.md b.md` for
   documents (this works outside a git repository).
 - Add `--redact "<literal>"` for anything identifying that the tool cannot
-  know about: a project codename, a customer, a handle, a hostname.
+  know about: a project codename, a customer, an unrelated handle.
 - `pack` scans its own output. If it exits 1, a leak remains (often a secret
   in the diff). Fix the source and pack again. Never hand a failed pack to a judge.
+- Names from commit metadata are never replaced inside code, so a commit
+  author cannot blank out code. If `pack` reports an `[identity]` finding in
+  the diff, ask the user before passing `--author "<name>"` (redact it
+  everywhere), `--trust-commit-authors`, or `--not-identity <word>`.
 
 ### 2. Run
 
@@ -74,7 +78,8 @@ cleanroom gate --report .cleanroom/pack/cleanroom-report.json
 ```
 
 Exit 0 means every voting judge returned `MERGE-QUALITY`, with no blockers and
-clean isolation. Exit 1 means the work is not ready. Read the consensus
+a clean scratch directory. Exit 1 means the work is not ready. Exit 2 means
+the input was unusable and nothing was judged. Read the consensus
 findings first: the gate groups findings when two or more judge names flag the same file and line.
 
 ## Rules that keep the review blind
@@ -89,7 +94,9 @@ findings first: the gate groups findings when two or more judge names flag the s
    user explicitly accepts; it is recorded in the report and shown in the
    scorecard. Do not pass it on your own initiative.
 4. **Do not edit a pack after packing.** `verify-pack` checks the manifest
-   checksums, and `run` refuses a pack that fails the leak check.
+   checksums, and `run` refuses (exit 2) a pack that is not marked clean or
+   that changed after packing. Do not pass `--allow-unclean-pack` on your own
+   initiative.
 5. **Report the result as it is.** Give the user the gate outcome and the
    findings, including the ones you disagree with. Say so if a judge failed.
 
@@ -109,11 +116,19 @@ findings first: the gate groups findings when two or more judge names flag the s
 | Check a pack for leaks | `cleanroom verify-pack <dir> [--redact <literal>]` |
 | Stricter gate | `cleanroom gate --report <json> --fail-on-should --min-score 7` |
 | Offline dry run | `cleanroom run --pack <dir> --judges mock --rubric pr` |
+| Check the install | `cleanroom selftest --json` |
+| Machine-readable result | add `--json` to any command: one envelope on stdout with `ok`, `exit_code`, `data`, `error.code` |
+| Give a judge an extra variable | `--pass-env NAME` (judges do not inherit your environment) |
 | Any other model CLI | `--judges local@vendor --custom-cmd local="my-llm --prompt {prompt_file}"` |
 | Pick a model | `--model codex=<model-id>` |
 | Project rubric | put `rubrics/<name>.md` in the repo, then `--rubric <name>` |
 
-Exit codes for every command: 0 success, 1 a check failed, 2 usage error.
+Exit codes for every command: 0 pass, 1 a check failed (leak, gate, judge),
+2 bad input or an unusable pack, 3 internal error. Branch on the exit code or
+on `error.code` in the `--json` envelope, not on the text.
+
+The scratch directory is not a sandbox: a judge runs as the current user with
+a reduced environment. Report it that way.
 
 ## Manual review workflow
 

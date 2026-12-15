@@ -198,24 +198,44 @@ def test_custom_redactions_apply_and_never_reach_the_manifest(git_repo, tmp_path
     for raw in ("entry point", "calc", r"def\s+main", "def\\\\s+main", AUTHOR, BRANCH):
         assert raw.lower() not in manifest_text.lower()
     manifest = json.loads(manifest_text)
-    assert manifest["redaction_rules"] == {
+    rules = manifest["redaction_rules"]
+    assert rules.pop("identity_signals") > 2  # names plus their derived spellings, as a count
+    assert rules == {
         "author_names": 2,
         "branch_names": 1,
         "custom_literals": 2,
         "custom_regexes": 1,
+        "explicit_authors": 0,
+        "not_identity": 0,
+        "trusted_commit_authors": False,
     }
     assert manifest["redactions"]["custom"] >= 4
-    assert set(manifest["redactions"]) == {"author", "email", "path", "branch", "ref", "custom"}
+    assert set(manifest["redactions"]) == {
+        "author",
+        "identity",
+        "email",
+        "path",
+        "branch",
+        "ref",
+        "custom",
+    }
 
 
 def test_pack_json_output(git_repo, tmp_path, cli):
     out = tmp_path / "pack"
     code, stdout, _ = cli("pack", "main..HEAD", "--repo", git_repo, "--output", out, "--json")
     assert code == 0
-    payload = json.loads(stdout)
+    envelope = json.loads(stdout)
+    assert envelope["schema"] == "cleanroom.pack/1" and envelope["command"] == "pack"
+    assert envelope["ok"] is True and envelope["exit_code"] == 0 and envelope["error"] is None
+    payload = envelope["data"]
     assert payload["clean"] is True and payload["leaks"] == []
     assert payload["manifest"]["source"]["mode"] == "range"
     assert payload["pack_dir"] == str(out)
+    assert (
+        payload["manifest_sha256"]
+        == hashlib.sha256((out / "manifest.json").read_bytes()).hexdigest()
+    )
 
 
 def test_pack_default_output_is_a_new_directory(git_repo, cli):
@@ -223,7 +243,7 @@ def test_pack_default_output_is_a_new_directory(git_repo, cli):
     assert code == 0
     from pathlib import Path
 
-    created = Path(json.loads(stdout)["pack_dir"])
+    created = Path(json.loads(stdout)["data"]["pack_dir"])
     try:
         assert created.name.startswith("cleanroom-pack-")
         assert (created / "manifest.json").is_file()

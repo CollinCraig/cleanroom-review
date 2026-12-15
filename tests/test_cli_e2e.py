@@ -66,7 +66,8 @@ def test_version_and_help(command, tmp_path):
 def test_builtin_rubrics_resolve_from_any_working_directory(command, tmp_path):
     result = invoke(command, "rubrics", "list", "--json", cwd=tmp_path)
     assert result.returncode == 0, result.stderr
-    names = {entry["name"]: entry["source"] for entry in json.loads(result.stdout)}
+    rubrics = json.loads(result.stdout)["data"]["rubrics"]
+    names = {entry["name"]: entry["source"] for entry in rubrics}
     assert names == dict.fromkeys(
         ["ardupilot", "pcb", "pr", "security", "writing-voice"], "builtin"
     )
@@ -175,7 +176,7 @@ def test_verify_pack_catches_a_leak_end_to_end(command, pack_dir, tmp_path):
     (pack_dir / "context" / "oops.txt").write_text("call sam@example.com\n", encoding="utf-8")
     result = invoke(command, "verify-pack", pack_dir, "--json", cwd=tmp_path)
     assert result.returncode == 1
-    payload = json.loads(result.stdout)
+    payload = json.loads(result.stdout)["data"]
     assert payload["findings"] == [
         {
             "file": "context/oops.txt",

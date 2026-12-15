@@ -298,3 +298,48 @@ def test_format_review_round_trips_through_the_parser():
     assert parsed["parse_warnings"] == []
     empty = parse_review(format_review("MERGE-QUALITY", None))
     assert empty["score"] is None and empty["findings"] == [] and empty["strengths"] == []
+
+
+@pytest.mark.parametrize(
+    ("item", "severity", "file", "line"),
+    [
+        ("app.py:4 [blocker] Query is built by concatenation.", "blocker", "app.py", 4),
+        ("**Blocker** app.py:5 Secret is written to the log.", "blocker", "app.py", 5),
+        ("src/app.py:10 - (should) Tidy the retry loop.", "should", "src/app.py", 10),
+        ("`app.py:7` **[nit]** Rename the variable.", "nit", "app.py", 7),
+        ("app.py:4 - [BLOCKING]: Missing bounds check.", "blocker", "app.py", 4),
+    ],
+)
+def test_severity_tag_is_found_wherever_the_judge_put_it(item, severity, file, line):
+    finding, warning = parse_finding(item)
+    assert warning is None
+    assert (finding["severity"], finding["file"], finding["line"]) == (severity, file, line)
+    assert "[" not in finding["claim"] and not finding["claim"].lower().startswith("blocker")
+
+
+def test_untagged_finding_that_calls_itself_a_blocker_fails_closed():
+    finding, warning = parse_finding("This is a blocker: the migration drops a column.")
+    assert finding["severity"] == "blocker"
+    assert warning == "untagged finding mentions a blocker; counted as a blocker"
+    plain, _ = parse_finding("Blocking I/O in the handler slows requests.")
+    assert plain["severity"] is None  # ordinary prose is still just untagged
+
+
+def test_location_first_blockers_reach_the_gate():
+    from cleanroom.gate import evaluate
+
+    review = parse_review(
+        "VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFINDINGS:\n"
+        "- app.py:4 [blocker] Query is built by concatenation.\n"
+        "- **Blocker** app.py:5 Secret is written to the log.\n"
+    )
+    assert [finding["severity"] for finding in review["findings"]] == ["blocker", "blocker"]
+    receipt = {"clean_before": True, "clean_after": True}
+    report = {"judges": [{"name": "j", "status": "ok", "isolation_receipt": receipt, **review}]}
+    evaluation = evaluate(report)
+    assert evaluation.passed is False and "2 blocker finding(s)" in evaluation.reasons
+
+
+def test_location_first_tags_are_recovered_without_a_findings_header():
+    review = parse_review("VERDICT: REQUEST-CHANGES\n- app.py:4 [blocker] Unsafe eval.\n- prose\n")
+    assert [(f["severity"], f["file"]) for f in review["findings"]] == [("blocker", "app.py")]
