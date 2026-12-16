@@ -8,7 +8,9 @@ not use these regexes at all.
 
 from __future__ import annotations
 
+import functools
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,24 +22,142 @@ PLACEHOLDER_RE = re.compile(r"(\[REDACTED_[A-Z]+\])")
 # Unified diff hunk header. Group 1 is structural and must survive untouched.
 HUNK_HEADER_RE = re.compile(r"^(@@+ (?:-\d+(?:,\d+)? )+\+\d+(?:,\d+)? @@+)")
 
-# The local part must start with an alphanumeric so a leading diff marker
-# ("+" or "-") is never swallowed into the match.
-EMAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z0-9][A-Za-z0-9._%+-]*@(?!\dx\.)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}"
-)
+# Email addresses, including non-ASCII local parts and domains (IDN), the
+# URL-encoded "%40", and the "(at)" / "[at]" / " at " spellings people use to
+# dodge scrapers. The fullwidth at sign is caught by matching folded text too
+# (see `fold_text`). The local part must start with a letter or digit so a
+# leading diff marker ("+" or "-") is never swallowed. Retina asset names such
+# as "logo@2x.png" are not addresses.
+_AT_SIGN = r"(?:@|%40|\s*[(\[{]\s*(?i:at)\s*[)\]}]\s*)"
+_DOMAIN = r"(?:[\w-]+\.)+[^\W\d_]{2,}"
+_NOT_ASSET = r"(?!\dx\.(?:png|jpe?g|gif|webp|svg|avif|ico|bmp)\b)"
+# A match may only start where a run of address characters starts, or one
+# separator later ("+bob@..." after a diff marker, "_jane@..."). Starting inside
+# a run would re-scan it from every position: quadratic on a long dotted line.
+_EMAIL_START = r"(?:(?<![\w.%+-])|(?<=[._%+-])(?<![\w.%+-][._%+-]))"
+_EMAIL_WRITTEN = r"[^\W_][\w.%+-]*?" + _AT_SIGN + _NOT_ASSET + _DOMAIN
+# " at " only between a handle-shaped local part (it has a dot, underscore, or
+# digit) and a domain, so prose such as "hosted at example.com" is left alone.
+# The lookahead keeps this linear: no nested quantifiers over the same letters.
+_EMAIL_SPOKEN = r"(?=[\w%+-]*[._\d])[^\W_][\w.%+-]*\s+(?i:at)\s+" + _DOMAIN
+EMAIL_RE = re.compile(_EMAIL_START + "(?:" + _EMAIL_WRITTEN + "|" + _EMAIL_SPOKEN + ")")
 
-_NAME = r"[^\\/\s\"'<>|:*?\[\]{}$%`,;()]+"
+# Lookalike letters folded to the Latin letter they imitate, after case folding.
+_CONFUSABLES = str.maketrans(
+    {
+        # Cyrillic
+        "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
+        "\u0443": "y", "\u0445": "x", "\u043a": "k", "\u0456": "i", "\u0458": "j",
+        "\u0455": "s", "\u0501": "d", "\u04bb": "h", "\u04cf": "l", "\u051b": "q",
+        "\u051d": "w",
+        # Greek
+        "\u03b1": "a", "\u03bf": "o", "\u03c1": "p", "\u03bd": "v", "\u03b9": "i",
+        "\u03ba": "k", "\u03c5": "u", "\u03c7": "x", "\u03f2": "c",
+        # Latin letters with no decomposition that are written without the mark
+        "\u0131": "i", "\u0261": "g", "\u00f8": "o", "\u0111": "d", "\u0142": "l",
+        "\u0127": "h",
+    }
+)  # fmt: skip
+
+
+@functools.lru_cache(maxsize=4096)
+def _fold_piece(piece: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", piece)
+    kept = "".join(
+        char
+        for char in decomposed
+        if not unicodedata.category(char).startswith("M") and unicodedata.category(char) != "Cf"
+    )
+    return unicodedata.normalize("NFKC", kept.casefold()).translate(_CONFUSABLES)
+
+
+def fold_text(text: str) -> tuple[str, list[int], list[int]]:
+    """Fold text so spellings of the same thing compare equal.
+
+    Folds compatibility forms (fullwidth letters and the fullwidth at sign,
+    ligatures, NBSP), case (including special casing such as dotted capital I),
+    accents (NFC or NFD alike), common Cyrillic and Greek lookalike letters, and
+    drops invisible format characters such as zero-width spaces.
+
+    Returns the folded text and, for each folded character, the start and end
+    index of the original characters it came from, so a match found in the
+    folded text can be replaced or reported at its place in the original.
+    """
+    out: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    index, length = 0, len(text)
+    while index < length:
+        end = index + 1
+        while end < length and unicodedata.category(text[end]).startswith("M"):
+            end += 1
+        for char in _fold_piece(text[index:end]):
+            out.append(char)
+            starts.append(index)
+            ends.append(end)
+        index = end
+    return "".join(out), starts, ends
+
+
+def fold_simple(text: str) -> str:
+    """`fold_text` without the index maps."""
+    return fold_text(text)[0]
+
+
+_NAME_CHAR = r"[^\\/\s\"'<>|:*?\[\]{}$%`,;()]"
+_NAME = _NAME_CHAR + "+"
+# Windows profile folders are often named after a display name ("Jane Doe"). A
+# name with spaces is only taken when a path separator follows it, so prose
+# after a bare profile path is not swallowed.
+_PROFILE_NAME = r"(?:" + _NAME + r"(?: " + _NAME + r"){1,3}(?=[\\/])|" + _NAME + r")"
 _REST = r"(?:[\\/][^\s\"'<>|*?`]*)?"
 
-# Windows profile paths (any slash style, including JSON-escaped), their
-# MSYS/WSL spellings, and POSIX home directories. Placeholder names such as
-# <name>, $USER or %USERNAME% are deliberately not matched.
+# What may come right before a POSIX home path. Not a letter, digit, underscore,
+# or dot, so "src/home/x" and "example.com/home/x" are left alone; except the few
+# things that sit glued to a real path: a JSON or C escape ("\n/home/jane" in a
+# stack trace), a compiler or linker search flag ("-I/home/jane"), or an underscore.
+_POSIX_LEAD = (
+    r"(?:(?<![\w.])|(?<=\\[ntr])|(?<=-[ILBFR])|(?<=-isystem)|(?<=-iquote)|(?<=-idirafter)"
+    r"|(?<=_))"
+)
+# Before a drive letter only another letter is ruled out ("\nC:\\Users" in JSON
+# and "-IC:/Users/jane" or "/IC:\Users\jane" flags are still paths).
+_DRIVE_LEAD = r"(?:(?<![A-Za-z])|(?<=\\[ntr])|(?<=[-/][ILBFR]))"
+_WINDOWS_PROFILE_DIR = r"(?:[Uu]sers|USERS|[Pp]rofiles|PROFILES|[Dd]ocuments and [Ss]ettings)"
+
+# User home directories, in every spelling the redactor and the scanner must agree on:
+# - Windows profiles on any drive, any slash style, JSON-escaped, with spaces;
+# - UNC profile and home shares (\\server\Users\jane, \\?\UNC\server\home\jane);
+# - MSYS and WSL spellings (/c/Users/jane, /mnt/c/Users/jane);
+# - POSIX homes under /home and /Users, the root account's home, and the
+#   /var/home, /export/home, /usr/home, ... roots other systems use;
+# - the ~jane/ shell shorthand for another user's home.
+# Placeholder names such as <name>, $USER or %USERNAME% are deliberately not matched.
 HOME_PATH_RE = re.compile(
-    r"(?<![\w.])(?:"
-    r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+"
-    r"|(?:/mnt)?/[A-Za-z]/Users/"
-    r"|/(?:Users|home)/"
-    r")" + _NAME + _REST
+    r"(?:"
+    + _DRIVE_LEAD
+    + r"[A-Za-z]:[\\/]+"
+    + _WINDOWS_PROFILE_DIR
+    + r"[\\/]+"
+    + _PROFILE_NAME
+    + r"|\\{2,}(?:\?\\+UNC\\+)?[^\\/\s\"'<>|?*]+\\+(?:"
+    + _WINDOWS_PROFILE_DIR
+    + r"|[Hh]ome|HOME)\\+"
+    + _PROFILE_NAME
+    + r"|"
+    + _POSIX_LEAD
+    + r"(?:/mnt)?/[A-Za-z]/Users/"
+    + _PROFILE_NAME
+    + r"|"
+    + _POSIX_LEAD
+    + r"(?:/System/Volumes/Data|/(?:var|export|data|usr|srv|nfs|net))?/(?:Users|home)/"
+    + _NAME
+    + r"|"
+    + _POSIX_LEAD
+    + r"/root(?![\w.-])"
+    + r"|(?<![\w~)\]}])~[A-Za-z_][\w.-]+(?=[\\/](?:[A-Za-z._]|\s|$))"
+    + r")"
+    + _REST
 )
 
 # Tracker references. Order matters: URLs first, bare "#123" last.
@@ -65,7 +185,8 @@ def home_dir_pattern(home: Path | str | None = None) -> re.Pattern[str] | None:
         return None
     prefix = r"[\\/]" if home_text.startswith(("/", "\\")) else ""
     body = r"[\\/]+".join(re.escape(part) for part in segments)
-    return re.compile(r"(?<![\w.])" + prefix + body + r"(?![\w-])" + _REST, re.IGNORECASE)
+    lead = _DRIVE_LEAD if re.match(r"[A-Za-z]:", segments[0]) else _POSIX_LEAD
+    return re.compile(lead + prefix + body + r"(?![\w-])" + _REST, re.IGNORECASE)
 
 
 @dataclass(frozen=True)

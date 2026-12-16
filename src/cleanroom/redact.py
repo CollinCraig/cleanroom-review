@@ -16,11 +16,17 @@ from cleanroom.patterns import (
     TRAILING_PUNCTUATION,
     Rule,
     custom_rules,
+    fold_simple,
+    fold_text,
     home_dir_pattern,
 )
 
 CATEGORIES = ("author", "identity", "email", "path", "branch", "ref", "custom")
 IDENTITY_CATEGORIES = ("author", "identity")
+# Categories also matched against folded text (see `fold_text`), so a name or
+# address spelled in NFD, fullwidth forms, lookalike letters, or with an
+# invisible character inside is still found.
+FOLDED_CATEGORIES = frozenset({"author", "identity", "email"})
 
 PLACEHOLDERS = {
     "author": "[REDACTED_AUTHOR]",
@@ -89,7 +95,10 @@ def _clean_names(names: Iterable[str], generic: frozenset[str]) -> list[str]:
 
 
 def _signal_regexes(signals: Iterable[Signal]) -> list[tuple[str, re.Pattern[str]]]:
-    """One alternation per (category, boundary), longest spelling first."""
+    """One alternation per (category, boundary), longest spelling first.
+
+    Signal texts are already folded, so these also match folded text.
+    """
     groups: dict[tuple[str, str], list[str]] = {}
     for signal in signals:
         groups.setdefault((signal.category, signal.boundary), []).append(signal.text)
@@ -150,7 +159,9 @@ class Redactor:
 
         self._author_res = [
             re.compile(
-                r"(?<!\w)" + r"\s+".join(re.escape(part) for part in name.split()) + r"(?!\w)",
+                r"(?<!\w)"
+                + r"\s+".join(re.escape(part) for part in fold_simple(name).split())
+                + r"(?!\w)",
                 re.IGNORECASE,
             )
             for name in self._author_names
@@ -228,6 +239,19 @@ class Redactor:
                     end = start + len(match.group(0).rstrip(TRAILING_PUNCTUATION))
                 if end > start:
                     spans.append((start, end, priority, category))
+        if not text.isascii():
+            # Identity and email rules also run on folded text; each hit is mapped
+            # back to the original characters it came from. ASCII text folds to
+            # itself (up to case, which these rules ignore), so it is skipped.
+            folded, starts, ends = fold_text(text)
+            for priority, (category, pattern, _keep) in enumerate(stages):
+                if category not in FOLDED_CATEGORIES:
+                    continue
+                for match in pattern.finditer(folded):
+                    if match.end() > match.start():
+                        spans.append(
+                            (starts[match.start()], ends[match.end() - 1], priority, category)
+                        )
         if not spans:
             return text
         spans.sort()

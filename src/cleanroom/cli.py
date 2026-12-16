@@ -24,6 +24,7 @@ from cleanroom.errors import (
     EXIT_USAGE,
     CleanroomError,
 )
+from cleanroom.executables import harden_process_search
 from cleanroom.identity import IdentityBuilder, IdentityScanner
 from cleanroom.pack import PackOptions, build_pack
 from cleanroom.patterns import custom_rules
@@ -622,6 +623,9 @@ def _dispatch(argv: list[str]) -> Outcome:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # First, before anything can start a process: Windows must never pick a
+    # program up from the current directory, which is usually the repo under review.
+    harden_process_search()
     _configure_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
     outcome = _dispatch(argv)

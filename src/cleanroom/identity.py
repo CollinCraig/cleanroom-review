@@ -27,7 +27,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from cleanroom.patterns import PLACEHOLDER_RE
+from cleanroom.patterns import PLACEHOLDER_RE, fold_simple, fold_text
 
 # Tokens that identify nobody: role mailboxes, service accounts, and placeholder names.
 _GENERIC_WORDS = (
@@ -112,7 +112,7 @@ class Signal:
     """
 
     kind: str
-    text: str  # lowercase, single spaces
+    text: str  # folded (see `cleanroom.patterns.fold_text`), single spaces
     boundary: str
     in_code: bool
     scan: bool = True
@@ -138,12 +138,12 @@ class IdentityBuilder:
     """Collects identity sources and derives the spellings people actually use."""
 
     def __init__(self, ignore: Iterable[str] = ()) -> None:
-        self._ignore = {" ".join(token.lower().split()) for token in ignore}
+        self._ignore = {" ".join(fold_simple(token).split()) for token in ignore}
         self._signals: dict[tuple[str, str], Signal] = {}
         self.name_count = 0
 
     def _add(self, kind: str, text: str, boundary: str, in_code: bool, scan: bool = True) -> None:
-        text = " ".join(text.lower().split())
+        text = " ".join(fold_simple(text).split())
         if not text or text in self._ignore:
             return
         key = (text, boundary)
@@ -166,10 +166,13 @@ class IdentityBuilder:
         `trusted` names come from the operator (git config, `--author`).
         `explicit` names were typed on the command line and are replaced
         everywhere exactly as given, even if they look like code.
+
+        Every spelling is folded first (case, accents, fullwidth forms, lookalike
+        letters), and the scanner and redactor fold the text they search the
+        same way, so "José", "JOSE", and "Ｊｏｓé" are one name.
         """
-        name = " ".join(name.split())
-        lowered = name.lower()
-        if len(name) < 2 or lowered in GENERIC_TOKENS or lowered in self._ignore:
+        name = " ".join(fold_simple(name).split())
+        if len(name) < 2 or name in GENERIC_TOKENS or name in self._ignore:
             return
         in_code = explicit or (trusted and not is_code_shaped(name))
         words = name.split()
@@ -178,13 +181,13 @@ class IdentityBuilder:
             # A bare code word in commit metadata is redacted in prose but is not
             # treated as a leak in code: `eval` identifies nobody.
             scan = explicit or not is_code_word(name)
-            self._add("name", lowered, BOUNDARY_ALNUM, in_code, scan)
+            self._add("name", name, BOUNDARY_ALNUM, in_code, scan)
             return
-        self._add("name", lowered, BOUNDARY_WORD, in_code)
+        self._add("name", name, BOUNDARY_WORD, in_code)
 
         # Derived spellings never inherit "explicit": only the name as typed does.
         derived_in_code = in_code and not is_code_shaped(name)
-        cores = [re.sub(r"[^\w]|_", "", word.lower()) for word in words]
+        cores = [re.sub(r"[^\w]|_", "", word) for word in words]
         cores = [core for core in cores if core]
         for core in cores:
             if len(core) >= _MIN_TOKEN and core not in GENERIC_TOKENS and not is_code_word(core):
@@ -202,7 +205,7 @@ class IdentityBuilder:
 
     def add_email(self, email: str, *, trusted: bool) -> None:
         """The local part of an address is very often a handle."""
-        local = email.strip().strip("<>").partition("@")[0].lower()
+        local = fold_simple(email.strip().strip("<>")).partition("@")[0]
         head, plus, tail = local.partition("+")
         if plus:
             # A numeric prefix (hosted no-reply addresses) puts the handle after the
@@ -212,7 +215,7 @@ class IdentityBuilder:
 
     def add_handle(self, token: str, kind: str, *, trusted: bool) -> None:
         """A login, repository owner, organization slug, or host name."""
-        token = token.strip().lower()
+        token = fold_simple(token.strip()).strip()
         if (
             len(token) < _MIN_TOKEN
             or token in GENERIC_TOKENS
@@ -228,11 +231,20 @@ class IdentityBuilder:
 
 
 def _collapse(line: str) -> tuple[str, list[int]]:
-    """Lowercase `line` and squeeze whitespace runs, keeping a map back to columns."""
+    """Fold `line` and squeeze whitespace runs, keeping a map back to columns.
+
+    Folding (see `cleanroom.patterns.fold_text`) is what the signals went
+    through, so NFD accents, fullwidth letters, special casing, lookalike letters,
+    and zero-width characters do not hide a name.
+    """
+    if line.isascii():
+        folded, starts = line.lower(), list(range(len(line)))
+    else:
+        folded, starts, _ends = fold_text(line)
     chars: list[str] = []
     columns: list[int] = []
     in_space = False
-    for index, char in enumerate(line):
+    for char, index in zip(folded, starts, strict=True):
         if char.isspace():
             if not in_space:
                 chars.append(" ")
@@ -240,9 +252,7 @@ def _collapse(line: str) -> tuple[str, list[int]]:
             in_space = True
             continue
         in_space = False
-        lowered = char.lower()
-        # A few characters change length when lowercased; keep one column per char.
-        chars.append(lowered if len(lowered) == 1 else char)
+        chars.append(char)
         columns.append(index)
     return "".join(chars), columns
 

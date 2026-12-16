@@ -114,7 +114,7 @@ def _expand_files(paths: list[str]) -> list[Path]:
     return found
 
 
-def _context_name(path: Path, bases: list[Path], used: set[str]) -> str:
+def _context_name(path: Path, bases: list[Path]) -> str:
     """Pack-relative name for a context file; never escapes the context directory."""
     resolved = path.resolve()
     relative: Path | None = None
@@ -126,14 +126,32 @@ def _context_name(path: Path, bases: list[Path], used: set[str]) -> str:
             continue
     parts = list(relative.parts) if relative is not None else [resolved.name]
     parts = [part for part in parts if part not in ("", ".", "..")] or [resolved.name]
-    name = "/".join(parts)
-    candidate, counter = name, 2
-    while candidate.lower() in used:
-        stem, dot, suffix = name.rpartition(".")
-        candidate = f"{stem}-{counter}.{suffix}" if dot else f"{name}-{counter}"
-        counter += 1
-    used.add(candidate.lower())
-    return candidate
+    return "/".join(parts)
+
+
+def _unique_name(name: str, files: set[str], dirs: set[str]) -> str:
+    """`name`, with a numeric suffix where it would collide with a name already used.
+
+    Called on the redacted name: different files can redact to the same name
+    ("jane.tester.txt" and "jane-tester.txt" both become
+    "[REDACTED_IDENTITY].txt"), and a file can redact to the name of another
+    file's folder. Case is ignored, as on the file systems packs land on.
+    """
+    parts = name.split("/")
+    for index, original in enumerate(parts):
+        last = index == len(parts) - 1
+        counter = 2
+        while True:
+            prefix = "/".join(parts[: index + 1]).lower()
+            if prefix not in files and not (last and prefix in dirs):
+                break
+            stem, dot, suffix = original.rpartition(".")
+            parts[index] = f"{stem}-{counter}.{suffix}" if dot and stem else f"{original}-{counter}"
+            counter += 1
+    unique = "/".join(parts)
+    files.add(unique.lower())
+    dirs.update("/".join(parts[:index]).lower() for index in range(1, len(parts)))
+    return unique
 
 
 def _describe_range(repo: Path, rev_range: str, branches: set[str], counts: dict) -> str:
@@ -286,13 +304,16 @@ def build_pack(options: PackOptions) -> PackResult:
     skipped = 0
     bases = [gitutil.repo_root(repo)] if in_repo else []
     bases.append(Path.cwd())
-    used_names: set[str] = set()
+    used_files: set[str] = set()
+    used_dirs: set[str] = set()
     for path in _expand_files(options.files):
         data = path.read_bytes()
         if b"\x00" in data:
             skipped += 1
             continue
-        rel = redactor.redact(_context_name(path, bases, used_names))
+        # De-duplicate after redaction, never before: two names that differ only
+        # in the redacted part would otherwise overwrite each other.
+        rel = _unique_name(redactor.redact(_context_name(path, bases)), used_files, used_dirs)
         context.append((rel, redactor.redact(data.decode("utf-8", errors="replace"))))
 
     if not raw_diff.strip() and not context:

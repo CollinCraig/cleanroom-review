@@ -29,9 +29,15 @@ STRENGTHS:
 
 _DASHES = "\N{EN DASH}\u2014-"  # hyphen last so it is literal inside a character class
 _HEADER_RE = re.compile(
-    r"^(VERDICT|SCORE|SUMMARY|FINDINGS|STRENGTHS)\b\s*(?:[:=" + _DASHES + r"]\s*(.*)|)$",
+    r"^(?P<key>VERDICT|SCORE|SUMMARY|FINDINGS|STRENGTHS)\b\s*"
+    r"(?:(?P<sep>[:=" + _DASHES + r"])\s*(?P<rest>.*)|)$",
     re.IGNORECASE,
 )
+# Markdown header decoration at the start of a raw line: "## ", "**", "__", "> ".
+_DECORATED_RE = re.compile(r"^(?:>\s*)*(?:#+\s*|\*\*|__)")
+# Prefix of the warning added for each tagged finding recovered from outside the
+# FINDINGS section. The gate fails a judge whose review carries one.
+RECOVERED_OUTSIDE_WARNING = "tagged finding outside the FINDINGS section was recovered"
 _VERDICT_TOKEN_RE = re.compile(
     r"MERGE[\s_-]*QUALITY|REQUEST[\s_-]*CHANGES|CLOSE[\s_-]*IT", re.IGNORECASE
 )
@@ -177,32 +183,72 @@ def parse_finding(item: str) -> tuple[dict | None, str | None]:
     return finding, warning
 
 
+def _is_section_boundary(raw: str, header: re.Match[str]) -> bool:
+    """Inside a section, only an unmistakable header line counts as one.
+
+    Judges wrap sentences and quote code. An indented line, a lowercase word, or
+    `score - ...` / `verdict = eval(x)` inside FINDINGS is part of a finding, not
+    a new header; treating it as one used to drop every finding after it.
+    """
+    if raw[:1].isspace() or header.group("sep") not in (None, ":"):
+        return False
+    return header.group("key")[0].isupper() or bool(_DECORATED_RE.match(raw))
+
+
+def _outside_items(lines: list[str]) -> list[str]:
+    """Bullets (with their indented continuation lines) from text outside FINDINGS."""
+    items: list[str] = []
+    open_item = False
+    for raw in lines:
+        if not raw.strip():
+            open_item = False
+            continue
+        bullet = _BULLET_RE.match(raw)
+        if bullet:
+            items.append(_strip_markup(raw[bullet.end() :]))
+            open_item = True
+        elif open_item and raw[:1].isspace():
+            items[-1] = f"{items[-1]} {_strip_markup(raw)}"
+        else:
+            open_item = False
+    return [item for item in items if item]
+
+
 def parse_review(text: str) -> dict:
-    """Parse a judge response into verdict, score, summary, findings, and strengths."""
+    """Parse a judge response into verdict, score, summary, findings, and strengths.
+
+    Fails closed on structure: a header-looking line inside a section only ends
+    it when it is an unmistakable header, VERDICT and SCORE lines never end a
+    section, and tagged findings found anywhere outside FINDINGS are kept (with a
+    warning that fails the gate) rather than dropped.
+    """
     warnings: list[str] = []
     sections: dict[str, list[str]] = {"summary": [], "findings": [], "strengths": []}
     seen_sections: set[str] = set()
     verdict_lines: list[str] = []
     score_lines: list[str] = []
     current: str | None = None
+    lines = text.splitlines()
+    # Where each line went: a section name, "header", or None (outside every section).
+    placement: list[str | None] = []
 
-    for raw in text.splitlines():
+    for raw in lines:
         header = _HEADER_RE.match(_strip_markup(raw))
-        if header:
-            key = header.group(1).lower()
-            rest = (header.group(2) or "").strip()
+        if header and (current is None or _is_section_boundary(raw, header)):
+            key = header.group("key").lower()
+            rest = (header.group("rest") or "").strip()
+            placement.append("header")
             if key == "verdict":
                 verdict_lines.append(rest)
-                current = None
             elif key == "score":
                 score_lines.append(rest)
-                current = None
             else:
                 current = key
                 seen_sections.add(key)
                 if rest:
                     sections[key].append(rest)
             continue
+        placement.append(current)
         if current:
             sections[current].append(raw)
 
@@ -267,6 +313,25 @@ def parse_review(text: str) -> dict:
             findings.append(finding)
         if warning:
             warnings.append(warning)
+
+    if "findings" in seen_sections:
+        # Tagged bullets anywhere else in the reply are findings too. Finding one
+        # means the section structure did not hold, so it is kept and flagged.
+        runs: list[list[str]] = [[]]
+        for raw, where in zip(lines, placement, strict=True):
+            if where in ("findings", "header"):
+                runs.append([])
+            else:
+                runs[-1].append(raw)
+        for run in runs:
+            for item in _outside_items(run):
+                if not _TAG_ANYWHERE_RE.search(item, 0, _TAG_WINDOW):
+                    continue
+                finding, _warning = parse_finding(item)
+                if finding is None:
+                    continue
+                findings.append(finding)
+                warnings.append(f"{RECOVERED_OUTSIDE_WARNING} ([{finding['severity']}])")
 
     strengths = [item for item in _bullet_items(sections["strengths"]) if not _NONE_RE.match(item)]
     summary_lines = [_strip_markup(line) for line in sections["summary"]]

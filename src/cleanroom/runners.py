@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 import time
@@ -15,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from cleanroom.errors import CleanroomError
+from cleanroom.executables import resolve_executable
 from cleanroom.parser import SEVERITIES, VERDICTS, format_review
 from cleanroom.vendors import Judge
 
@@ -40,7 +40,7 @@ BASE_ENV = frozenset(
         "XDG_RUNTIME_DIR",
         "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
-        "NO_COLOR",
+        "NO_COLOR", "NODEFAULTCURRENTDIRECTORYINEXEPATH",
     }
 )  # fmt: skip
 BASE_ENV_PREFIXES = ("LC_",)
@@ -117,11 +117,17 @@ def load_mock_config(value: str | None) -> dict:
     return config
 
 
+def _taskkill() -> str:
+    """taskkill by absolute path, so a copy in the current directory is never run."""
+    system_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
+    return os.path.join(system_root, "System32", "taskkill.exe")
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         if os.name == "nt":
             subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                [_taskkill(), "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 check=False,
             )
@@ -142,20 +148,31 @@ def run_process(
     cwd: Path,
     timeout: float,
     env: dict[str, str] | None = None,
+    untrusted: tuple[Path, ...] = (),
 ) -> RunnerResult:
-    """Run one judge process with the scratch directory as its working directory."""
-    result = _run_process(argv, stdin_text, cwd, timeout, env)
+    """Run one judge process with the scratch directory as its working directory.
+
+    The program is resolved to an absolute path outside the current directory,
+    `cwd`, and every directory in `untrusted` (see `cleanroom.executables`).
+    """
+    result = _run_process(argv, stdin_text, cwd, timeout, env, untrusted)
     result.argv = list(argv)
     result.env_names = sorted(env) if env is not None else []
     return result
 
 
 def _run_process(
-    argv: list[str], stdin_text: str, cwd: Path, timeout: float, env: dict[str, str] | None
+    argv: list[str],
+    stdin_text: str,
+    cwd: Path,
+    timeout: float,
+    env: dict[str, str] | None,
+    untrusted: tuple[Path, ...] = (),
 ) -> RunnerResult:
-    executable = shutil.which(argv[0])
-    if executable is None:
-        return RunnerResult(STATUS_ERROR, error=f"executable not found on PATH: {argv[0]}")
+    try:
+        executable = resolve_executable(argv[0], untrusted=(cwd, *untrusted))
+    except CleanroomError as exc:
+        return RunnerResult(STATUS_ERROR, error=str(exc))
     options: dict = {"start_new_session": True} if os.name != "nt" else {}
     try:
         proc = subprocess.Popen(
@@ -216,7 +233,8 @@ def _run_claude(judge: Judge, ctx: RunContext) -> RunnerResult:
 
 def _launch(judge: Judge, ctx: RunContext, argv: list[str]) -> RunnerResult:
     env = judge_env(judge.adapter, ctx.pass_env)
-    return run_process(argv, ctx.prompt, ctx.scratch_dir, ctx.timeout, env)
+    untrusted = (ctx.pack_dir, ctx.stage_dir)
+    return run_process(argv, ctx.prompt, ctx.scratch_dir, ctx.timeout, env, untrusted)
 
 
 def _run_codex(judge: Judge, ctx: RunContext) -> RunnerResult:

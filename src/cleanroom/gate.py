@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from cleanroom.errors import CleanroomError
+from cleanroom.parser import RECOVERED_OUTSIDE_WARNING
 
 PASSING_VERDICT = "MERGE-QUALITY"
 _SEVERITY_RANK = {"blocker": 0, "should": 1, None: 2, "nit": 3}
@@ -212,6 +213,18 @@ def evaluate(report: dict, policy: Policy | None = None) -> Evaluation:
             reasons.append(f"{name}: verdict {verdict}")
         blockers += _count(findings, "blocker")
         shoulds += _count(findings, "should") + _count(findings, None)
+        recovered = sum(
+            1
+            for warning in judge.get("parse_warnings") or []
+            if isinstance(warning, str) and warning.startswith(RECOVERED_OUTSIDE_WARNING)
+        )
+        if recovered:
+            # The FINDINGS section did not hold together, so untagged findings may
+            # have been lost with it. Fail closed rather than trust the rest.
+            reasons.append(
+                f"{name}: {recovered} tagged finding(s) appeared outside the FINDINGS "
+                "section; the review structure cannot be trusted"
+            )
         if policy.min_score is not None:
             score = judge.get("score")
             if score is None:

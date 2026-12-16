@@ -140,11 +140,17 @@ What gets replaced:
 | --- | --- |
 | Names: `user.name`, `--author`, and the author, committer, and `Signed-off-by` style trailer names of the packed commits (the trailer lines themselves are dropped), plus each word of a multi-word name | `[REDACTED_AUTHOR]` |
 | Other spellings of those people and of you: handles derived from a name (`janetester`, `jane-tester`, `jtester`), email local parts, the owner in your git remote URLs, your login name, and your host name | `[REDACTED_IDENTITY]` |
-| Email addresses | `[REDACTED_EMAIL]` |
-| `C:\Users\<name>\...`, `/home/<name>/...`, `/Users/<name>/...`, forward-slash and escaped variants, and the current home directory | `[REDACTED_PATH]` |
+| Email addresses, including non-ASCII and fullwidth spellings, `%40`, and `name(at)example.com` style obfuscation | `[REDACTED_EMAIL]` |
+| `C:\Users\<name>\...` (also `Profiles` and `Documents and Settings`, names with spaces, any drive), UNC profile shares, `/home/<name>/...`, `/Users/<name>/...`, `/root`, `/var/home` and similar roots, `~name/`, forward-slash and escaped variants (including after `-I`, `-L`, or an escaped `\n`), and the current home directory | `[REDACTED_PATH]` |
 | The current branch, refs named in the range, and those names wherever they appear in the text | `[REDACTED_BRANCH]` |
 | `#123`, `GH-123`, `PR #123`, `pull/123`, `issues/123`, and tracker URLs | `[REDACTED_REF]` |
 | `--redact` literals (case-insensitive) and `--redact-regex` matches | `[REDACTED_CUSTOM]` |
+
+Names, handles, and emails are matched after folding case, accents (NFC or
+NFD), fullwidth forms, common Cyrillic and Greek lookalike letters, and
+zero-width characters, so those spellings do not slip past the redactor or the
+scanner. Context files whose names redact to the same name are both kept, with
+a numeric suffix.
 
 Diff hunk headers (`@@ -1,5 +1,7 @@`) are never altered. Common branch names
 such as `main` are redacted where the pack states its source, but not inside
@@ -253,7 +259,12 @@ it under `preflight.delimiter_lookalikes` and adds a warning.
   (`ANTHROPIC_*` and `CLAUDE_*`, `OPENAI_*` and `CODEX_*`, `GEMINI_*` and
   `GOOGLE_*`). Other tokens and cloud credentials in your shell are withheld.
   Use `--pass-env NAME` to let one through;
-- is started with its own CLI's lock-down flags (see Judge adapters).
+- is started with its own CLI's lock-down flags (see Judge adapters);
+- is started by absolute path, found on `PATH` but never in the current
+  directory, a relative `PATH` entry, the git work tree you are in, or the
+  pack. `git` is found the same way, so a `git.exe` or `gemini.exe` committed
+  to the repository under review is never run. A program named by path in
+  `--custom-cmd` is used as given.
 
 The judge process still runs as you. It can read your home directory, where
 its own login lives, unless its CLI stops it, and a custom command gets
@@ -314,6 +325,8 @@ The gate fails if any voting judge:
 - failed, timed out, or gave no parseable verdict
 - returned `REQUEST-CHANGES` or `CLOSE-IT`
 - reported a `blocker` finding
+- had a tagged finding outside its FINDINGS section (the structure of the
+  review did not hold, so untagged findings may have been lost with it)
 
 and if any judge left files in its scratch directory.
 

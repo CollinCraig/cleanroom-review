@@ -10,7 +10,7 @@ from pathlib import Path
 
 from cleanroom.errors import CleanroomError
 from cleanroom.identity import IdentityScanner
-from cleanroom.patterns import PLACEHOLDER_RE, Rule, default_leak_rules
+from cleanroom.patterns import PLACEHOLDER_RE, Rule, default_leak_rules, fold_text
 
 MANIFEST_NAME = "manifest.json"
 
@@ -63,15 +63,31 @@ def _mask_placeholders(line: str) -> str:
     return PLACEHOLDER_RE.sub(lambda match: " " * len(match.group(0)), line)
 
 
+# Rule categories also checked against folded text (fullwidth, NFD, lookalikes).
+FOLDED_RULE_CATEGORIES = frozenset({"email", "author"})
+
+
+def _first_hit(rule: Rule, text: str) -> int | None:
+    for match in rule.regex.finditer(text):
+        if rule.validator is None or rule.validator(match):
+            return match.start()
+    return None
+
+
 def scan_line(line: str, rules: Iterable[Rule]) -> list[tuple[int, Rule]]:
     """Return (column, rule) for the first hit of each rule on one line."""
     hits: list[tuple[int, Rule]] = []
     masked = _mask_placeholders(line)
+    folded = None if masked.isascii() else fold_text(masked)
     for rule in rules:
-        for match in rule.regex.finditer(masked):
-            if rule.validator is None or rule.validator(match):
-                hits.append((match.start() + 1, rule))
-                break
+        column = _first_hit(rule, masked)
+        if folded is not None and rule.category in FOLDED_RULE_CATEGORIES:
+            index = _first_hit(rule, folded[0])
+            if index is not None:
+                original = folded[1][index]
+                column = original if column is None else min(column, original)
+        if column is not None:
+            hits.append((column + 1, rule))
     return hits
 
 

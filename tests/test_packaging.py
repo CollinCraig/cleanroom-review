@@ -162,13 +162,13 @@ def test_no_local_user_paths_or_secret_shaped_strings_in_the_repository():
     from cleanroom.patterns import HOME_PATH_RE, default_leak_rules
 
     secret_rules = [rule for rule in default_leak_rules(home="/x/y") if rule.category == "secret"]
-    placeholder_users = {"alice", "dana", "jane", "lee", "zoe", "bob", "carol"}
+    placeholder_users = {"alice", "dana", "jane", "lee", "zoe", "zed", "bob", "carol", "root"}
     offenders = []
     for path in text_files():
         rel = path.relative_to(REPO).as_posix()
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             for match in HOME_PATH_RE.finditer(line):
-                user = re.split(r"[\\/]+", match.group(0).rstrip("\\/"))
+                user = re.split(r"[\\/\s~]+", match.group(0).rstrip("\\/"))
                 names = {part.lower() for part in user}
                 if not names & placeholder_users:
                     offenders.append(f"{rel}:{number}: home path")
@@ -183,8 +183,10 @@ def test_no_local_user_paths_or_secret_shaped_strings_in_the_repository():
 def test_emails_in_the_repository_use_reserved_example_domains():
     from cleanroom.patterns import EMAIL_RE
 
+    # Obfuscated spellings ("(at)", "[at]", " at ", "%40") count as addresses too.
+    at_sign = r"(?:@|%40|\s*[(\[]at[)\]]\s*|\s+at\s+)"
     allowed = re.compile(
-        r"@(?:[\w-]+\.)*example\.(?:com|org|net|co\.uk)$|@users\.noreply\.github\.com$"
+        at_sign + r"(?:[\w-]+\.)*example\.(?:com|org|net|co\.uk)$|@users\.noreply\.github\.com$"
     )
     offenders = [
         f"{path.relative_to(REPO).as_posix()}:{number}"

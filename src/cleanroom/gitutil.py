@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cleanroom.errors import CleanroomError
+from cleanroom.executables import ExecutableNotFound, resolve_executable
 
 _FIELD = "\x1f"
 _RECORD = "\x1e"
@@ -35,12 +36,17 @@ class Commit:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
-    """Run git in `repo` and return stdout as text."""
-    command = ["git", "-C", str(repo), "-c", "core.quotepath=off", *args]
+    """Run git in `repo` and return stdout as text.
+
+    git is always started by absolute path, never out of the current directory
+    or the repository under review (see `cleanroom.executables`).
+    """
+    executable = resolve_executable("git", untrusted=[repo])
+    command = [executable, "-C", str(repo), "-c", "core.quotepath=off", *args]
     try:
         proc = subprocess.run(command, capture_output=True, check=False)
     except FileNotFoundError as exc:
-        raise CleanroomError("git executable not found on PATH") from exc
+        raise ExecutableNotFound("git") from exc
     if proc.returncode != 0:
         if not check:
             return ""
@@ -53,7 +59,7 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
 def is_repo(path: Path) -> bool:
     try:
         return git(path, "rev-parse", "--is-inside-work-tree", check=False).strip() == "true"
-    except CleanroomError:
+    except ExecutableNotFound:
         return False
 
 
@@ -64,14 +70,14 @@ def repo_root(path: Path) -> Path:
 def config_user_name(path: Path) -> str:
     try:
         return git(path, "config", "user.name", check=False).strip()
-    except CleanroomError:
+    except ExecutableNotFound:
         return ""
 
 
 def config_user_email(path: Path) -> str:
     try:
         return git(path, "config", "user.email", check=False).strip()
-    except CleanroomError:
+    except ExecutableNotFound:
         return ""
 
 
@@ -96,7 +102,7 @@ def parse_remote_name(url: str) -> str:
 def _remote_urls(repo: Path) -> list[str]:
     try:
         raw = git(repo, "config", "--get-regexp", r"^remote\..*\.url$", check=False)
-    except CleanroomError:
+    except ExecutableNotFound:
         return []
     return [line.partition(" ")[2] for line in raw.splitlines()]
 
