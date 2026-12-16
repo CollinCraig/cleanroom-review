@@ -574,6 +574,38 @@ def test_cr2_round3_labels_that_say_none_and_prose_are_not_findings(prose):
     assert evaluate(judge_report(review)).passed is True
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SUMMARY: Blocker: none.py:5 - Invalid input.",
+        "SUMMARY: Blocker: None.strip() raises AttributeError on missing input.",
+    ],
+    ids=["none-dot-py", "none-dot-method"],
+)
+def test_cr2_round4_none_dotted_identifiers_are_not_exempted_outside_findings(text):
+    review = parse_review(
+        f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\n{text}\nFINDINGS:\n- none\n"
+        "STRENGTHS:\n- Clear naming.\n"
+    )
+    assert [f["severity"] for f in review["findings"]] == ["blocker"]
+    assert review["parse_warnings"] == [f"{RECOVERED_OUTSIDE_WARNING} ([blocker])"]
+    assert evaluate(judge_report(review)).passed is False
+
+
+@pytest.mark.parametrize(
+    "bullet",
+    [
+        "Blocker: none.py:5 - Invalid input.",
+        "Blocker: None.strip() raises AttributeError on missing input.",
+    ],
+    ids=["none-dot-py-findings", "none-dot-method-findings"],
+)
+def test_cr2_round4_none_dotted_identifiers_are_not_exempted_inside_findings(bullet):
+    review = parse_review(f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFINDINGS:\n- {bullet}\n")
+    assert [f["severity"] for f in review["findings"]] == ["blocker"]
+    assert evaluate(judge_report(review)).passed is False
+
+
 def test_cr2_round3_indented_blocker_inside_findings_is_its_own_finding():
     review = parse_review(
         "VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFINDINGS:\n- [nit] a.py:1 - Naming.\n"

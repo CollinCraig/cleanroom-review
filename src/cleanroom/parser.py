@@ -85,7 +85,7 @@ _NO_BEFORE_RE = re.compile(r"(?<![\w-])no\s$", re.IGNORECASE)
 # What a label may say when there is nothing under it: "Blockers: none."
 _LABEL_NONE_RE = re.compile(
     r"\(?[ \t]*(?:none|no findings|n/a)(?:[ \t]+(?:found|identified|noted))?[ \t]*\)?[ \t]*"
-    r"(?:[.;!?\n]|$)",
+    r"(?:[.;!?](?=\s|$)|\n|$)",
     re.IGNORECASE,
 )
 # Where a clause starts: the start of the text or of a line, or right after ":",
