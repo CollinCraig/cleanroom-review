@@ -13,6 +13,7 @@ from cleanroom.patterns import (
     HOME_PATH_RE,
     HUNK_HEADER_RE,
     PLACEHOLDER_RE,
+    REF_GROUP,
     REF_RES,
     TRAILING_PUNCTUATION,
     Rule,
@@ -188,7 +189,10 @@ class Redactor:
         ]
         self._stages += [("branch", regex, False, 0) for regex in self._branch_res]
         if tracker_refs:
-            self._stages += [("ref", regex, False, 0) for regex in REF_RES]
+            self._stages += [
+                ("ref", regex, False, REF_GROUP if REF_GROUP in regex.groupindex else 0)
+                for regex in REF_RES
+            ]
         # Prose additionally gets the signals that must stay out of code.
         self._prose_stages = self._stages + [
             (category, regex, False, 0)

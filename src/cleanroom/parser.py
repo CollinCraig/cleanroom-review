@@ -7,6 +7,7 @@ The parser reports what the judge wrote. A missing or ambiguous field becomes
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 from cleanroom.patterns import fold_simple
 
@@ -40,42 +41,81 @@ _DECORATED_RE = re.compile(r"^(?:>\s*)*(?:#+\s*|\*\*|__)")
 # Prefix of the warning added for each tagged finding recovered from outside the
 # FINDINGS section. The gate fails a judge whose review carries one.
 RECOVERED_OUTSIDE_WARNING = "tagged finding outside the FINDINGS section was recovered"
+# Prefix of the warning added when a review has no FINDINGS section at all. The
+# gate fails a judge whose review carries it, whatever was recovered.
+MISSING_FINDINGS_WARNING = "no FINDINGS section found"
 _VERDICT_TOKEN_RE = re.compile(
     r"MERGE[\s_-]*QUALITY|REQUEST[\s_-]*CHANGES|CLOSE[\s_-]*IT", re.IGNORECASE
 )
 _SCORE_RE = re.compile(r"^\W*(\d+(?:\.\d+)?)(?:\s*(?:/|out of)\s*(\d+(?:\.\d+)?))?", re.IGNORECASE)
 _BULLET_RE = re.compile(r"^\s*(?:[-*+" + "\N{BULLET}" + r"]|\d+[.)])\s+")
 _SEVERITY_WORD = r"blocker|blocking|should(?:[- ]fix)?|nit(?:pick)?"
+# Brackets may be backslash-escaped ("\[blocker\]"), as judges writing Markdown do.
 _SEVERITY_RE = re.compile(
-    r"^(?:\[\s*(?P<a>" + _SEVERITY_WORD + r")\s*\]|\(\s*(?P<b>" + _SEVERITY_WORD + r")\s*\)"
+    r"^(?:\\?\[\s*(?P<a>" + _SEVERITY_WORD + r")\s*\\?\]"
+    r"|\\?\(\s*(?P<b>" + _SEVERITY_WORD + r")\s*\\?\)"
     r"|(?P<c>" + _SEVERITY_WORD + r")\s*[:" + _DASHES + r"])\s*[:" + _DASHES + r"]?\s*",
     re.IGNORECASE,
 )
 # A bracketed or parenthesized tag anywhere near the start: "app.py:4 [blocker] ...".
 _TAG_ANYWHERE_RE = re.compile(
-    r"\s*(?:\[\s*(?P<a>" + _SEVERITY_WORD + r")\s*\]|\(\s*(?P<b>" + _SEVERITY_WORD + r")\s*\))"
+    r"\s*(?:\\?\[\s*(?P<a>" + _SEVERITY_WORD + r")\s*\\?\]"
+    r"|\\?\(\s*(?P<b>" + _SEVERITY_WORD + r")\s*\\?\))"
     r"\s*[:" + _DASHES + r"]?\s*",
     re.IGNORECASE,
 )
 # A bare severity word that leads the finding with no punctuation: "Blocker app.py:5 ...".
-_BARE_LEADING_RE = re.compile(r"^(?P<w>blocker|should[- ]fix|nit(?:pick)?)\s+", re.IGNORECASE)
-# Outside FINDINGS: a bracketed or parenthesized tag anywhere in a line ("[blocker]",
-# "( should fix )"), or a severity word used as a label at its start ("Blocker: ...").
-_TAG_IN_LINE_RE = re.compile(r"[\[(]\s*(?P<w>" + _SEVERITY_WORD + r")\s*[\])]", re.IGNORECASE)
-_LEADING_LABEL_RE = re.compile(r"^(?P<w>" + _SEVERITY_WORD + r")\s*:", re.IGNORECASE)
+# Like the location patterns below, it has no "^": `.match` anchors it, at any position.
+_BARE_LEADING_RE = re.compile(r"(?P<w>blocker|should[- ]fix|nit(?:pick)?)\s+", re.IGNORECASE)
+# A bracketed or parenthesized tag anywhere in a line ("[blocker]", "( should fix )",
+# "\[nit\]").
+_TAG_IN_LINE_RE = re.compile(r"\\?[\[(]\s*(?P<w>" + _SEVERITY_WORD + r")\s*\\?[\])]", re.IGNORECASE)
+# A severity word used as a label: "Blocker:", "Blocker - ...", "Blockers: ...",
+# "Nit\N{EM DASH}...". A hyphen only counts with a space after it, so "Should-fix
+# items" and "blocker-free" are prose. The separator takes the spaces after it.
+_LABEL_WORD = r"blockers?|blocking|should(?:[- ]fix)?|nit(?:pick)?"
+_LABEL_SEP = r"\s*(?::|[\N{EN DASH}\N{EM DASH}]|-(?=\s))\s*"
+_LABEL_AT_RE = re.compile(r"(?P<w>" + _LABEL_WORD + r")" + _LABEL_SEP, re.IGNORECASE)
+_LABEL_ANYWHERE_RE = re.compile(
+    r"(?<![\w-])(?P<w>" + _LABEL_WORD + r")" + _LABEL_SEP, re.IGNORECASE
+)
+# "no " right before a mid-sentence label: "No blocker - ship it" is prose. Matched
+# on the three characters before the label only, so it costs nothing per label.
+_NO_BEFORE_RE = re.compile(r"(?<![\w-])no\s$", re.IGNORECASE)
+# What a label may say when there is nothing under it: "Blockers: none."
+_LABEL_NONE_RE = re.compile(
+    r"\(?[ \t]*(?:none|no findings|n/a)(?:[ \t]+(?:found|identified|noted))?[ \t]*\)?[ \t]*"
+    r"(?:[.;!?\n]|$)",
+    re.IGNORECASE,
+)
+# Where a clause starts: the start of the text or of a line, or right after ":",
+# ";", ".", "!" or "?" (so after "SUMMARY:", "Review notes:", or a sentence), past
+# spaces, quote marks, and bullet or blockquote marks.
+_CLAUSE_START_RE = re.compile(
+    r"(?:^|(?<=[:;.!?\n]))[\s\"'>(\[+\N{BULLET}\N{LEFT DOUBLE QUOTATION MARK}"
+    r"\N{LEFT SINGLE QUOTATION MARK}-]*"
+)
+# Markdown a judge may wrap a marker in, removed before looking for one: a
+# backslash escape ("\[blocker\]", "Blocker\:"), emphasis ("*Blocker*:",
+# "_nit_:"), and code ticks. An underscore inside a word ("my_file") stays. Each
+# underscore branch starts only where a run of underscores starts, so a long run
+# is not re-scanned from every position.
+_MD_ESCAPE_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
+_EMPHASIS_RE = re.compile(r"[*`]+|(?<!\w)_+|(?<!_)_+(?!\w)")
 _BLOCKER_WORD_RE = re.compile(r"\bblockers?\b", re.IGNORECASE)
 _TAG_WINDOW = 80
 _PATH_CHARS = r"A-Za-z0-9_./\\@+~\[\]-"
 _LOCATION_RE = re.compile(
-    r"^(?P<file>[" + _PATH_CHARS + r"]+):(?P<line>\d+)(?:[" + _DASHES + r"](?P<end>\d+))?(?::\d+)?"
+    r"(?P<file>[" + _PATH_CHARS + r"]+):(?P<line>\d+)(?:[" + _DASHES + r"](?P<end>\d+))?(?::\d+)?"
 )
 # A file name with no line: a run of path characters that holds ".", "/" or "\\"
 # and ends in a letter, digit, "_" or "]". The run is always matched whole (what
 # may follow it is not a path character), so checking for the separator with a
 # lookahead first is the same test without the quadratic backtracking of
-# "[...]*[./\\][...]*" on a long run of dots.
+# "[...]*[./\\][...]*" on a long run of dots. Both location patterns are used
+# with `.match`, which anchors them at the position it is given.
 _FILE_ONLY_RE = re.compile(
-    r"^(?=[" + _PATH_CHARS + r"]*[./\\])(?P<file>[" + _PATH_CHARS + r"]*[A-Za-z0-9_\]])"
+    r"(?=[" + _PATH_CHARS + r"]*[./\\])(?P<file>[" + _PATH_CHARS + r"]*[A-Za-z0-9_\]])"
     r"(?=\s+[" + _DASHES + r"]\s|:\s|\s*$)"
 )
 _SEPARATOR_RE = re.compile(r"^\s*[:" + _DASHES + r"]+\s*")
@@ -122,12 +162,89 @@ def _bullet_items(lines: list[str]) -> list[str]:
         if bullet and base_indent is None:
             base_indent = indent
         top_level = bullet is not None and indent <= (base_indent or 0)
-        if top_level or not items or (bullet and _find_severity(cleaned)[0]):
+        # A nested bullet with a severity tag, or any line that leads with a
+        # severity marker ("  Blocker: auth.py:5 ..."), is a finding of its own,
+        # never the continuation of the one above it.
+        starts_finding = _find_severity(cleaned)[0] if bullet else _leads_with_marker(cleaned)
+        if top_level or not items or starts_finding:
             items.append([cleaned])
         else:
             items[-1].append(cleaned)
     # Joined once at the end: re-joining on every wrapped line was quadratic.
     return [item for item in (" ".join(parts) for parts in items) if item]
+
+
+def _detection_text(text: str) -> str:
+    """Text folded and stripped of Markdown, for finding severity markers only.
+
+    Folding (see `fold_simple`) means fullwidth brackets, lookalike letters, or an
+    invisible character inside a marker cannot hide it; removing escapes and
+    emphasis means "\\[blocker\\]" or "*Blocker*:" cannot either.
+    """
+    return _EMPHASIS_RE.sub("", _MD_ESCAPE_RE.sub(r"\1", fold_simple(text)))
+
+
+def _names_a_file(text: str, pos: int) -> bool:
+    return bool(_LOCATION_RE.match(text, pos) or _FILE_ONLY_RE.match(text, pos))
+
+
+def _marker_at(text: str, pos: int) -> str | None:
+    """The severity of a marker that starts at `pos`: a tag, a label, or a bare word."""
+    tag = _TAG_IN_LINE_RE.match(text, pos)
+    if tag:
+        return _normalize_severity(tag.group("w"))
+    label = _LABEL_AT_RE.match(text, pos)
+    if label:
+        if _LABEL_NONE_RE.match(text, label.end()):
+            return None
+        return _normalize_severity(label.group("w"))
+    bare = _BARE_LEADING_RE.match(text, pos)
+    if bare and _names_a_file(text, bare.end()):
+        return _normalize_severity(bare.group("w"))
+    return None
+
+
+def _markers(text: str) -> Iterator[tuple[int, str]]:
+    """Every severity marker in `text`, as (start, severity), in no particular order.
+
+    A marker is a bracketed or parenthesized tag anywhere; a label ("Blocker:",
+    "Blocker - ") or a bare word before a file ("Blocker auth.py:5") where a
+    clause starts; and, anywhere in the text, a "Blocker:" label or any label
+    followed by a file. A label that says there is nothing ("Blockers: none.") is
+    not a marker. Every pass is linear: each match attempt is anchored or bounded
+    by the next separator, so no part of the text is re-scanned from each position.
+    """
+    for tag in _TAG_IN_LINE_RE.finditer(text):
+        yield tag.start(), _normalize_severity(tag.group("w"))
+    for lead in _CLAUSE_START_RE.finditer(text):
+        severity = _marker_at(text, lead.end())
+        if severity:
+            yield lead.end(), severity
+    for label in _LABEL_ANYWHERE_RE.finditer(text):
+        if _LABEL_NONE_RE.match(text, label.end()):
+            continue  # "Should-fix: n/a" says there is nothing; "n/a" is not a file
+        word = label.group("w").lower()
+        if _names_a_file(text, label.end()) or (
+            word == "blocker"
+            and not _NO_BEFORE_RE.match(text, max(0, label.start() - 3), label.start())
+        ):
+            yield label.start(), _normalize_severity(word)
+
+
+def _most_severe(found: set[str]) -> str | None:
+    return next((severity for severity in SEVERITIES if severity in found), None)
+
+
+def _marker_severity(text: str) -> str | None:
+    """The most severe marker anywhere in `text`, however it is spelled."""
+    return _most_severe({severity for _, severity in _markers(_detection_text(text))})
+
+
+def _leads_with_marker(text: str) -> bool:
+    """Whether `text` opens with a severity marker, past any quote or bullet marks."""
+    text = _detection_text(text)
+    lead = _CLAUSE_START_RE.match(text)
+    return lead is not None and _marker_at(text, lead.end()) is not None
 
 
 def _find_severity(text: str) -> tuple[str | None, str]:
@@ -158,14 +275,23 @@ def parse_finding(item: str) -> tuple[dict | None, str | None]:
     if _NONE_RE.match(text):
         return None, None
     warning = None
+    marked = _marker_severity(text)
     severity, text = _find_severity(text)
     if severity is None:
         if _BLOCKER_WORD_RE.search(text):
             # Fail closed: an untagged finding that calls itself a blocker is one.
             severity = "blocker"
             warning = "untagged finding mentions a blocker; counted as a blocker"
+        elif marked:
+            # A marker past the start: a tag beyond the window, or "... Nit: ...".
+            severity = marked
         else:
             warning = "finding without a recognizable severity tag"
+    elif _most_severe({marked or "nit", severity}) != severity:
+        # A second, more severe marker in the same finding ("[nit] a.py:1 - Style.
+        # [blocker] auth.py:5 - ...") must not be hidden behind the first.
+        severity = marked
+        warning = "finding carries more than one severity tag; counted as the most severe"
 
     file = line = end_line = None
     location = _LOCATION_RE.match(text)
@@ -184,7 +310,7 @@ def parse_finding(item: str) -> tuple[dict | None, str | None]:
     parts = _FIX_RE.split(text, maxsplit=1)
     claim = parts[0].strip()
     fix = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
-    if not claim and not fix:
+    if not claim and not fix and severity is None and file is None:
         return None, "finding with no claim text was skipped"
     finding = {
         "severity": severity,
@@ -212,7 +338,10 @@ def _is_section_boundary(raw: str, header: re.Match[str]) -> bool:
 def _outside_items(lines: list[str]) -> list[str]:
     """Every line of text outside FINDINGS as an item, bullet or not.
 
-    An indented line that follows an item, and is not a bullet itself, continues it.
+    An indented line that follows an item, and is not a bullet itself, continues it,
+    unless it leads with a severity marker ("  Blocker: auth.py:5 ..."). The lines
+    of an item are joined with newlines, so each one still starts a clause and
+    "Blocker: none" on two lines never reads as "none Blocker: none".
     """
     items: list[list[str]] = []
     open_item = False
@@ -222,49 +351,24 @@ def _outside_items(lines: list[str]) -> list[str]:
             continue
         bullet = _BULLET_RE.match(raw)
         text = _strip_markup(raw[bullet.end() :] if bullet else raw)
-        if open_item and not bullet and raw[:1].isspace():
+        if open_item and not bullet and raw[:1].isspace() and not _leads_with_marker(text):
             items[-1].append(text)
         else:
             items.append([text])
             open_item = True
-    return [item for item in (" ".join(parts).strip() for parts in items) if item]
-
-
-def _outside_severity(item: str) -> str | None:
-    """The most severe tag in text outside FINDINGS, wherever it sits in the line.
-
-    The text is folded first (see `fold_simple`), so fullwidth brackets, lookalike
-    letters, or an invisible character inside a tag cannot hide it.
-    """
-    folded = fold_simple(item)
-    words = [match.group("w") for match in _TAG_IN_LINE_RE.finditer(folded)]
-    label = _LEADING_LABEL_RE.match(folded)
-    if label:
-        words.append(label.group("w"))
-    bare = _BARE_LEADING_RE.match(folded)
-    if bare:
-        rest = folded[bare.end() :]
-        if _LOCATION_RE.match(rest) or _FILE_ONLY_RE.match(rest):
-            words.append(bare.group("w"))
-    found = {_normalize_severity(word) for word in words}
-    return next((severity for severity in SEVERITIES if severity in found), None)
+    return [item for item in ("\n".join(parts).strip() for parts in items) if item]
 
 
 def _recovered_finding(item: str, severity: str) -> dict:
     """A tagged finding from outside FINDINGS, at the most severe tag it carries.
 
-    The line is also read from that tag on, so prose before the tag ("Fine, but
-    [blocker] app.py:5 - ...") does not hide the location; whichever reading finds
-    a location wins, which keeps "app.py:4 [blocker] ..." working too.
+    The line is also read from the first marker of that severity on, so prose
+    before it ("Fine, but [blocker] app.py:5 - ...", "Review notes: Blocker -
+    app.py:5 ...") does not hide the location; whichever reading finds a location
+    wins, which keeps "app.py:4 [blocker] ..." working too.
     """
-    start = next(
-        (
-            match.start()
-            for match in _TAG_IN_LINE_RE.finditer(item)
-            if _normalize_severity(match.group("w")) == severity
-        ),
-        0,
-    )
+    start = min((at for at, found in _markers(item) if found == severity), default=0)
+    item = item.replace("\n", " ")  # same length, so `start` still points at the marker
     readings = [parse_finding(text)[0] for text in ([item, item[start:]] if start else [item])]
     parsed = [finding for finding in readings if finding is not None]
     finding = next((finding for finding in parsed if finding["file"]), None)
@@ -282,7 +386,8 @@ def parse_review(text: str) -> dict:
     it when it is an unmistakable header, VERDICT and SCORE lines never end a
     section, and tagged findings found anywhere outside FINDINGS (any line, bullet
     or not, and the text after a VERDICT, SCORE, SUMMARY, or STRENGTHS header) are
-    kept, with a warning that fails the gate, rather than dropped.
+    kept, with a warning that fails the gate, rather than dropped. A review with no
+    FINDINGS section at all gets a warning that fails the gate too.
     """
     warnings: list[str] = []
     sections: dict[str, list[str]] = {"summary": [], "findings": [], "strengths": []}
@@ -374,7 +479,7 @@ def parse_review(text: str) -> dict:
         _recovered_finding(item, severity)
         for run in outside
         for item in _outside_items(run)
-        if (severity := _outside_severity(item))
+        if (severity := _marker_severity(item))
     ]
     findings += recovered
     if "findings" in seen_sections:
@@ -383,8 +488,10 @@ def parse_review(text: str) -> dict:
             f"{RECOVERED_OUTSIDE_WARNING} ([{finding['severity']}])" for finding in recovered
         ]
     else:
+        # Without the section the review is malformed; this warning fails the gate.
+        count = len(recovered)
         warnings.append(
-            f"no FINDINGS section found; recovered {len(recovered)} tagged finding(s) from the text"
+            f"{MISSING_FINDINGS_WARNING}; recovered {count} tagged finding(s) from the text"
         )
 
     strengths = [item for item in _bullet_items(sections["strengths"]) if not _NONE_RE.match(item)]

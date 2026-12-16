@@ -325,6 +325,7 @@ The gate fails if any voting judge:
 - failed, timed out, or gave no parseable verdict
 - returned `REQUEST-CHANGES` or `CLOSE-IT`
 - reported a `blocker` finding
+- gave a review with no FINDINGS section at all, whatever else it recovered
 - had a tagged finding outside its FINDINGS section, on any line, bullet or
   not, including the text after a header such as `SUMMARY: [blocker] ...` (the
   structure of the review did not hold, so untagged findings may have been
@@ -335,6 +336,10 @@ and if any judge left files in its scratch directory.
 Judges do not always lead with the severity tag. `- app.py:4 [blocker] ...`
 and `- **Blocker** app.py:5 ...` both count as blockers, and an untagged
 finding that calls itself a blocker is counted as one, with a parse warning.
+Escaped tags (`\[blocker\]`) and labels (`Blocker:`, `Blocker - `,
+`Blockers:`) count wherever a clause starts, including after `SUMMARY:` or on
+an indented line; a label that says `none` does not. A finding with two tags
+counts at the more severe one.
 A report the gate cannot read is exit 2, never a pass or a fail.
 
 | Flag | Effect |

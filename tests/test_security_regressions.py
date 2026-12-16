@@ -2,7 +2,8 @@
 
 Each test reproduces one finding with the input from the audit and fails on the
 code as it was before the fix. Tests marked "round 2" reproduce the
-counterexamples from the blind review of that fix. Names in paths use the
+counterexamples from the blind review of that fix, and tests marked "round 3"
+those from the blind review of the round-2 fix. Names in paths use the
 placeholder users the repository self-scan allows.
 """
 
@@ -23,7 +24,7 @@ from cleanroom.cli import main
 from cleanroom.gate import evaluate
 from cleanroom.identity import IdentityBuilder, IdentityScanner
 from cleanroom.pack import PackOptions, build_pack
-from cleanroom.parser import RECOVERED_OUTSIDE_WARNING, parse_review
+from cleanroom.parser import MISSING_FINDINGS_WARNING, RECOVERED_OUTSIDE_WARNING, parse_review
 from cleanroom.patterns import EMAIL_RE, HOME_PATH_RE, default_leak_rules
 from cleanroom.redact import Redactor
 from cleanroom.scan import scan_line, scan_pack
@@ -423,6 +424,267 @@ def test_cr2_round2_parser_stays_linear_on_long_lines(review):
     assert elapsed < 0.250, f"parsing took {elapsed * 1000:.1f} ms"
 
 
+# Round 3: the counterexamples from the blind review of the round-2 fix.
+ESCAPED_SUMMARY_TAGS = """\
+VERDICT: MERGE-QUALITY
+SCORE: 9/10
+SUMMARY: \\[{word}\\] auth.py:5 - Invalid input.
+FINDINGS:
+- none
+"""
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "SUMMARY: Blocker - auth.py:5 - Invalid input.",
+        "SUMMARY:\nThe change looks fine overall.\n  Blocker: auth.py:5 - Invalid input.",
+        "SUMMARY: \\[blocker\\] auth.py:5 - Invalid input.",
+    ],
+    ids=["unbracketed-label-after-summary", "indented-label-after-prose", "escaped-brackets"],
+)
+def test_cr2_round3_exact_counterexamples_are_blockers_and_fail_the_gate(summary):
+    review = parse_review(f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\n{summary}\nFINDINGS:\n- none\n")
+    assert [(f["severity"], f["file"], f["line"]) for f in review["findings"]] == [
+        ("blocker", "auth.py", 5)
+    ]
+    assert review["parse_warnings"] == [f"{RECOVERED_OUTSIDE_WARNING} ([blocker])"]
+    evaluation = evaluate(judge_report(review))
+    assert evaluation.passed is False
+    assert "1 blocker finding(s)" in evaluation.reasons
+
+
+@pytest.mark.parametrize("word", ["blocker", "should", "nit"])
+def test_cr2_round3_escaped_tags_of_every_severity_are_recovered(word):
+    review = parse_review(ESCAPED_SUMMARY_TAGS.format(word=word))
+    assert [(f["severity"], f["file"], f["line"]) for f in review["findings"]] == [
+        (word, "auth.py", 5)
+    ]
+    assert review["parse_warnings"] == [f"{RECOVERED_OUTSIDE_WARNING} ([{word}])"]
+    assert evaluate(judge_report(review)).passed is False
+
+
+@pytest.mark.parametrize(
+    ("bullet", "severity"),
+    [
+        ("\\[blocker\\]", "blocker"),
+        ("\\[should\\]", "should"),
+        ("\\[nit\\]", "nit"),
+        ("\\(blocker\\)", "blocker"),
+    ],
+    ids=["blocker", "should", "nit", "parenthesized"],
+)
+def test_cr2_round3_escaped_tags_inside_findings_keep_severity_and_location(bullet, severity):
+    review = parse_review(
+        f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFINDINGS:\n- {bullet} auth.py:5 - Invalid input.\n"
+    )
+    assert [(f["severity"], f["file"], f["line"]) for f in review["findings"]] == [
+        (severity, "auth.py", 5)
+    ]
+    assert review["findings"][0]["claim"] == "Invalid input."
+    assert review["parse_warnings"] == []
+
+
+@pytest.mark.parametrize("word", ["blocker", "should", "nit"])
+def test_cr2_round3_double_escaped_tags_inside_findings_keep_their_severity(word):
+    review = parse_review(
+        f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFINDINGS:\n- \\\\[{word}\\\\] auth.py:5 - Bad.\n"
+    )
+    assert [f["severity"] for f in review["findings"]] == [word]
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "SUMMARY: Blocker: auth.py:5 - Invalid input.",
+        "SUMMARY: Blockers: auth.py:5 - Invalid input.",
+        "SUMMARY: Blocker \N{EM DASH} auth.py:5 - Invalid input.",
+        "SUMMARY: Blocker\N{EM DASH}auth.py:5 - Invalid input.",
+        "SUMMARY: Blocking - auth.py:5 - Invalid input.",
+        "Review notes: Blocker - auth.py:5 - Invalid input.",
+        "SUMMARY: Looks fine. Blocker: auth.py:5 - Invalid input.",
+        "SUMMARY: Looks fine. Blocker auth.py:5 - Invalid input.",
+        "SUMMARY: Fine, but blocker: auth.py:5 - Invalid input.",
+        "SUMMARY: Fine, but blocker: the session token is never verified.",
+        "SCORE: 9/10 Blocker - auth.py:5 - Invalid input.",
+        "SUMMARY: *Blocker*: auth.py:5 - Invalid input.",
+        "SUMMARY: _Blocker_: auth.py:5 - Invalid input.",
+        "SUMMARY: Blocker\\: auth.py:5 - Invalid input.",
+        "SUMMARY: \\\\[blocker\\\\] auth.py:5 - Invalid input.",
+        "SUMMARY: \uff3c[blocker\uff3c] auth.py:5 - Invalid input.",
+        "SUMMARY: Bl\u043eck\u0435r - auth.py:5 - Invalid input.",
+        "SUMMARY:\nLooks fine overall\n  Blocker: auth.py:5 - Invalid input.",
+        "SUMMARY:\nLooks fine overall.\n  > Blocker - auth.py:5 - Invalid input.",
+        "SUMMARY: Blocker:",
+    ],
+    ids=[
+        "colon",
+        "plural",
+        "spaced-em-dash",
+        "em-dash",
+        "blocking",
+        "after-a-preamble-label",
+        "after-a-sentence",
+        "bare-word-after-a-sentence",
+        "mid-sentence",
+        "mid-sentence-no-file",
+        "after-score",
+        "asterisk-emphasis",
+        "underscore-emphasis",
+        "escaped-colon",
+        "double-escaped",
+        "fullwidth-backslash",
+        "cyrillic-lookalikes",
+        "indented-after-unpunctuated-prose",
+        "indented-blockquote",
+        "label-alone",
+    ],
+)
+def test_cr2_round3_unbracketed_blocker_labels_are_never_dropped(summary):
+    review = parse_review(
+        f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\n{summary}\nFINDINGS:\n- none\n"
+        "STRENGTHS:\n- Clear naming.\n"
+    )
+    assert [f["severity"] for f in review["findings"]] == ["blocker"]
+    assert review["parse_warnings"] == [f"{RECOVERED_OUTSIDE_WARNING} ([blocker])"]
+    evaluation = evaluate(judge_report(review))
+    assert evaluation.passed is False
+    assert "1 blocker finding(s)" in evaluation.reasons
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "Blockers: none.",
+        "Blocker: none",
+        "Should-fix: n/a",
+        "No blocker - ship it.",
+        "The refactor is blocker-free.",
+        "Nit-picking aside, this is solid.",
+        "Non-blocking: the helper could use a docstring.",
+        "Blocking calls were moved off the event loop.",
+    ],
+)
+def test_cr2_round3_labels_that_say_none_and_prose_are_not_findings(prose):
+    review = parse_review(
+        f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\nSUMMARY: {prose}\n  {prose}\nFINDINGS:\n- none\n"
+        f"STRENGTHS:\n- {prose}\n"
+    )
+    assert review["findings"] == [] and review["parse_warnings"] == []
+    assert evaluate(judge_report(review)).passed is True
+
+
+def test_cr2_round3_indented_blocker_inside_findings_is_its_own_finding():
+    review = parse_review(
+        "VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFINDINGS:\n- [nit] a.py:1 - Naming.\n"
+        "  Blocker: auth.py:5 - Invalid input.\n"
+    )
+    assert [(f["severity"], f["file"], f["line"]) for f in review["findings"]] == [
+        ("nit", "a.py", 1),
+        ("blocker", "auth.py", 5),
+    ]
+    assert review["findings"][0]["claim"] == "Naming."
+    evaluation = evaluate(judge_report(review))
+    assert evaluation.passed is False
+    assert "1 blocker finding(s)" in evaluation.reasons
+
+
+@pytest.mark.parametrize(
+    "bullet",
+    [
+        "[nit] a.py:1 - Naming. [blocker] auth.py:5 - Invalid input.",
+        "[nit] a.py:1 - Naming. Blocker: auth.py:5 - Invalid input.",
+        "[should] a.py:1 - Naming, and \\[blocker\\] auth.py:5 - Invalid input.",
+    ],
+    ids=["second-tag", "second-label", "escaped-second-tag"],
+)
+def test_cr2_round3_a_second_more_severe_tag_in_a_finding_wins(bullet):
+    review = parse_review(f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFINDINGS:\n- {bullet}\n")
+    assert [f["severity"] for f in review["findings"]] == ["blocker"]
+    assert review["parse_warnings"] == [
+        "finding carries more than one severity tag; counted as the most severe"
+    ]
+    assert evaluate(judge_report(review)).passed is False
+
+
+@pytest.mark.parametrize("bullet", ["[blocker]", "\\[blocker\\]", "Blocker:"])
+def test_cr2_round3_a_tagged_finding_with_no_claim_is_kept(bullet):
+    review = parse_review(f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFINDINGS:\n- {bullet}\n")
+    assert [f["severity"] for f in review["findings"]] == ["blocker"]
+    assert evaluate(judge_report(review)).passed is False
+
+
+NO_FINDINGS_HEADER_REVIEW = """\
+VERDICT: MERGE-QUALITY
+SCORE: 9/10
+SUMMARY: Mostly fine.
+- [should] cfg.py:3 - The timeout is hard-coded.
+- [nit] a.py:1 - Naming.
+"""
+
+
+def test_cr2_round3_recovered_should_and_nit_without_findings_header_fail_the_gate():
+    review = parse_review(NO_FINDINGS_HEADER_REVIEW)
+    assert [(f["severity"], f["file"]) for f in review["findings"]] == [
+        ("should", "cfg.py"),
+        ("nit", "a.py"),
+    ]
+    assert review["parse_warnings"] == [
+        f"{MISSING_FINDINGS_WARNING}; recovered 2 tagged finding(s) from the text"
+    ]
+    evaluation = evaluate(judge_report(review))
+    assert evaluation.passed is False
+    assert any("no FINDINGS section" in reason for reason in evaluation.reasons)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "VERDICT: MERGE-QUALITY\nSCORE: 9/10\nSUMMARY: Looks good.\n",
+        "VERDICT: MERGE-QUALITY\nSCORE: 9/10\nSUMMARY: Looks good.\nSTRENGTHS:\n- Tests.\n",
+        "VERDICT: MERGE-QUALITY\nSCORE: 9/10\nFinding list:\n- cfg.py:3 - Timeout hard-coded.\n",
+    ],
+    ids=["summary-only", "no-findings-section", "untagged-list-under-another-name"],
+)
+def test_cr2_round3_a_review_without_a_findings_section_never_passes(text):
+    review = parse_review(text)
+    assert review["verdict"] == "MERGE-QUALITY"
+    assert any(w.startswith(MISSING_FINDINGS_WARNING) for w in review["parse_warnings"])
+    evaluation = evaluate(judge_report(review))
+    assert evaluation.passed is False
+    assert any("no FINDINGS section" in reason for reason in evaluation.reasons)
+
+
+def test_cr2_round3_a_well_formed_clean_review_still_passes():
+    review = parse_review(
+        "VERDICT: MERGE-QUALITY\nSCORE: 9/10\nSUMMARY: No blockers; two small nits.\n"
+        "FINDINGS:\n- none\nSTRENGTHS:\n- Tests.\n"
+    )
+    assert review["findings"] == [] and review["parse_warnings"] == []
+    assert evaluate(judge_report(review)).passed is True
+
+
+LONG_ROUND3_REVIEWS = {
+    "near-labels": REVIEW_HEAD + "FINDINGS:\n- none\nSUMMARY: [blocker] " + "blocker -x " * 4_000,
+    "labels-saying-none": REVIEW_HEAD
+    + "FINDINGS:\n- none\nSUMMARY: [blocker] "
+    + "blocker: none; " * 3_000,
+    "clause-punctuation": REVIEW_HEAD + "FINDINGS:\n- none\nSUMMARY: [blocker] " + ".-" * 20_000,
+    "escapes": REVIEW_HEAD + "FINDINGS:\n- none\nSUMMARY: [blocker] " + "\\[" * 20_000,
+    "underscores": REVIEW_HEAD + "FINDINGS:\n- [blocker] a" + "_" * 40_000 + "b",
+    "labels-in-a-finding": REVIEW_HEAD + "FINDINGS:\n- [blocker] " + "nit: a.b " * 4_000,
+}
+
+
+@pytest.mark.parametrize(
+    "review", list(LONG_ROUND3_REVIEWS.values()), ids=list(LONG_ROUND3_REVIEWS)
+)
+def test_cr2_round3_marker_scan_stays_linear_on_long_lines(review):
+    assert "blocker" in {f["severity"] for f in parse_review(review)["findings"]}
+    elapsed = best_time(lambda: parse_review(review))
+    assert elapsed < 0.250, f"parsing took {elapsed * 1000:.1f} ms"
+
+
 # ---------------------------------------------------------------- CR-3
 
 LEAKED_HOME_PATHS = [
@@ -609,6 +871,43 @@ SECRET_VALUE = "9f8e7d6c" + "5b4a3f2e1d0c"  # assembled so this file holds no se
 def test_cr3_round2_linear_secret_rules_still_find_key_words_inside_names(rule_id, text):
     rules = [rule for rule in default_leak_rules(home="/x/y") if rule.rule_id == rule_id]
     assert scan_line(text, rules)
+
+
+# Round 3: a reference glued to a long issue number with "-" or "." leaked.
+@pytest.mark.parametrize("digits", [1, 9, 10, 30, 500])
+@pytest.mark.parametrize("separator", ["-", "."])
+def test_cr3_round3_a_reference_after_any_length_issue_number_is_redacted(digits, separator):
+    text = f"org/a#{'1' * digits}{separator}org/b#2"
+    assert Redactor(home="/x/y").redact(text) == f"[REDACTED_REF]{separator}[REDACTED_REF]"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "org/a#1234567890-org/b#2",
+        "#1234567890-org/b#2",
+        "see org/a#1234567890-org/b#2, thanks",
+        "org/a#1-org/b#2-org/c#3",
+        "org/a#1234567890-org/b#22-org/c#3333333333.org/d#4",
+    ],
+)
+def test_cr3_round3_no_part_of_a_chained_reference_survives(text):
+    redacted = Redactor(home="/x/y").redact(text)
+    assert "org/" not in redacted
+    assert not any(char.isdigit() for char in redacted), redacted
+
+
+@pytest.mark.parametrize("unit", ["#1234567890-a/b", "#1-a/", "#1-", "org/a#1-", "#1-a/b#"])
+def test_cr3_round3_chained_reference_redaction_time_grows_linearly(unit):
+    redactor = Redactor(home="/x/y")
+
+    def cost(size: int) -> float:
+        text = unit * (size // len(unit)) + "a" * size
+        return best_time(lambda: redactor.redact(text), runs=5)
+
+    small, large = cost(10_000), cost(40_000)
+    assert small < 0.100, f"{small * 1000:.1f} ms for 20,000 characters"
+    assert large < small * 8, f"{small * 1000:.1f} ms -> {large * 1000:.1f} ms"
 
 
 # ---------------------------------------------------------------- CR-4

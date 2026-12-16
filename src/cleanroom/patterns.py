@@ -182,9 +182,16 @@ HOME_PATH_RE = re.compile(
 # line of many URLs is not re-scanned from each one, and an owner/repo prefix
 # starts only where its run starts, not after every "." or "-" inside it. A bare
 # "#123" is still not taken right after a word, "&" ("&#123;"), or "#".
-# An owner/repo prefix may also start right after "#12." or "#12-": that "#12"
-# ended a reference of its own ("org/a#1-org/b#2") and took the start of the run.
-_AFTER_REF = "|".join(rf"(?<=#\d{{{digits}}}[.-])" for digits in range(1, 10))
+#
+# An owner/repo reference may also start right after "#12." or "#12-", with any
+# number of digits: that "#12" ended a reference of its own and took the start
+# of the run ("org/a#1234567890-org/b#2"). Python's lookbehind has a fixed width,
+# so the last pattern matches the "#12-" instead and captures the reference that
+# follows it, in a lookahead, as the REF_GROUP group: the part that is replaced.
+# Matching only "#12-" leaves the next "#" free for the next reference in a
+# chain. Each attempt starts at a "#" and reads one run of reference characters,
+# which ends before the next "#", so the pattern stays linear.
+REF_GROUP = "ref"
 REF_RES = (
     re.compile(
         r"(?:https?://(?:(?!://)[^\s/])+/(?:(?:(?!://)\S)*?/)?)?"
@@ -192,7 +199,8 @@ REF_RES = (
     ),
     re.compile(r"\b(?:PR|MR|pull request|merge request|issue|bug)\s*#\d+\b", re.IGNORECASE),
     re.compile(r"\bGH-\d+\b", re.IGNORECASE),
-    re.compile(r"(?:(?:(?<![\w.-])|" + _AFTER_REF + r")[\w.-]+/[\w.-]+|(?<![\w&#]))#\d+\b"),
+    re.compile(r"(?:(?<![\w.-])[\w.-]+/[\w.-]+|(?<![\w&#]))#\d+\b"),
+    re.compile(r"#\d+[.-](?=(?P<" + REF_GROUP + r">[\w.-]+/[\w.-]+#\d+\b))"),
 )
 
 TRAILING_PUNCTUATION = ".,;:)]}"

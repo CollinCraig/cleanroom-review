@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from cleanroom.errors import CleanroomError
-from cleanroom.parser import RECOVERED_OUTSIDE_WARNING
+from cleanroom.parser import MISSING_FINDINGS_WARNING, RECOVERED_OUTSIDE_WARNING
 
 PASSING_VERDICT = "MERGE-QUALITY"
 _SEVERITY_RANK = {"blocker": 0, "should": 1, None: 2, "nit": 3}
@@ -213,11 +213,15 @@ def evaluate(report: dict, policy: Policy | None = None) -> Evaluation:
             reasons.append(f"{name}: verdict {verdict}")
         blockers += _count(findings, "blocker")
         shoulds += _count(findings, "should") + _count(findings, None)
-        recovered = sum(
-            1
-            for warning in judge.get("parse_warnings") or []
-            if isinstance(warning, str) and warning.startswith(RECOVERED_OUTSIDE_WARNING)
-        )
+        warnings = [w for w in judge.get("parse_warnings") or [] if isinstance(w, str)]
+        if any(warning.startswith(MISSING_FINDINGS_WARNING) for warning in warnings):
+            # Malformed output never passes: without a FINDINGS section there is
+            # no way to tell which findings, tagged or not, were lost.
+            reasons.append(
+                f"{name}: the review has no FINDINGS section; "
+                "the review structure cannot be trusted"
+            )
+        recovered = sum(1 for warning in warnings if warning.startswith(RECOVERED_OUTSIDE_WARNING))
         if recovered:
             # The FINDINGS section did not hold together, so untagged findings may
             # have been lost with it. Fail closed rather than trust the rest.
