@@ -45,6 +45,9 @@ All notable changes to this project are listed here. The format follows
 - README: badges, preview image, install from Git with `uvx` or `pipx`, a
   copy-paste offline demo, and agent skill install steps. Links are absolute
   so they also work on PyPI.
+- The README is now a short landing page. The full command, redaction,
+  isolation, gate, rubric, judge adapter, and CI reference moved to
+  `docs/REFERENCE.md`.
 
 ### Security
 

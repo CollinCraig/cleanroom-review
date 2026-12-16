@@ -33,6 +33,7 @@ For live judges, install and authenticate the selected vendor CLI. Use
 - `.agents/skills/cleanroom-review/SKILL.md` is the discoverable copy of the root `SKILL.md`.
 - `src/cleanroom/cli.py` defines the commands. In the same directory, `pack.py` builds packs, `identity.py` derives and independently scans for identity spellings, `run.py` coordinates judges, `gate.py` evaluates reports, and `selftest.py` holds the offline checks.
 - `rubrics/` contains CLI rubrics. `presets/` contains standalone review prompts.
+- `README.md` is the landing page: install, the offline demo, a command summary, and limits. `docs/REFERENCE.md` is the full reference for redaction, isolation, the report, gate rules, rubrics, judge adapters, and CI hooks.
 - `pyproject.toml` defines packaging and development dependencies. The license is MIT (see `LICENSE`).
 
 ## Verification
