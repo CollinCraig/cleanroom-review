@@ -1,9 +1,6 @@
 # cleanroom-review
 
 [![CI](https://github.com/CollinCraig/cleanroom-review/actions/workflows/ci.yml/badge.svg)](https://github.com/CollinCraig/cleanroom-review/actions/workflows/ci.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab)](https://github.com/CollinCraig/cleanroom-review/blob/main/pyproject.toml)
-[![Zero dependencies](https://img.shields.io/badge/dependencies-none-2ea44f)](https://github.com/CollinCraig/cleanroom-review/blob/main/pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/CollinCraig/cleanroom-review/blob/main/LICENSE)
 
 `cleanroom` packs a change into a redacted bundle, hands it to judges from
 other model vendors when you specify the author's vendor, runs each judge in an empty
@@ -16,10 +13,8 @@ scratch directory, and turns their verdicts into a pass/fail gate.
 A reviewer model from the same vendor as the author, or one that can see who
 wrote a change, may not judge it cold. A diff sent to an outside model can
 also carry your name, email, home paths, and tokens along with the code.
-
-- Python 3.10+, standard library only, no runtime dependencies.
-- Works offline with a deterministic `mock` judge.
-- MIT licensed. See [LICENSE](https://github.com/CollinCraig/cleanroom-review/blob/main/LICENSE).
+`cleanroom` uses only the Python standard library, and a deterministic `mock`
+judge lets you try the whole flow offline.
 
 ## Quickstart
 
@@ -94,6 +89,28 @@ cleanroom run --pack pack --judges mock:a,mock:strict --rubric pr --author-vendo
 cleanroom gate --report report.json
 ```
 
+### What a failed review looks like
+
+The last command in the demo prints the judges table and the reasons the gate
+failed:
+
+```
+cleanroom gate: FAIL
+  ...
+Judges
+  judge        vendor  status  verdict          score  blocker/should/nit  isolation
+  mock:a       mock    ok      MERGE-QUALITY    8      0/0/0               clean
+  mock:strict  mock    ok      REQUEST-CHANGES  4      1/0/0               clean
+
+Result
+  FAIL: mock:strict: verdict REQUEST-CHANGES
+  FAIL: 1 blocker finding(s)
+```
+
+One judge approving does not carry the gate. Any voting judge that asks for
+changes, reports a blocker, or returns a review the parser cannot read fails
+it.
+
 ### Review your own change
 
 Inside a git repository:
@@ -122,7 +139,7 @@ cleanroom run --pack .cleanroom/pack --judges mock --rubric pr
 | [`cleanroom verify-pack <pack_dir>`](https://github.com/CollinCraig/cleanroom-review/blob/main/docs/REFERENCE.md#verify-pack) | Scans every file for email addresses, user home paths, and common secret shapes, and compares each file against the manifest checksums. |
 | [`cleanroom run`](https://github.com/CollinCraig/cleanroom-review/blob/main/docs/REFERENCE.md#run) | Refuses an unclean pack, stops if a judge matches `--author-vendor`, starts each judge in a new empty scratch directory with an allowlisted environment, and writes the report. |
 | [`cleanroom gate --report <json>`](https://github.com/CollinCraig/cleanroom-review/blob/main/docs/REFERENCE.md#gate) | Fails if a voting judge failed, timed out, gave no parseable verdict, returned `REQUEST-CHANGES` or `CLOSE-IT`, reported a `blocker`, or gave a review whose FINDINGS structure did not hold, and if any judge left files in its scratch directory. |
-| [`cleanroom selftest`](https://github.com/CollinCraig/cleanroom-review/blob/main/docs/REFERENCE.md#selftest) | Packs, scans, runs a mock judge on, and gates a built-in fixture. No network, model, or git; finishes in about a second. |
+| [`cleanroom selftest`](https://github.com/CollinCraig/cleanroom-review/blob/main/docs/REFERENCE.md#selftest) | Packs, scans, runs a mock judge on, and gates a built-in fixture. No network, model, or git. |
 | [`cleanroom rubrics list`, `rubrics show <name>`](https://github.com/CollinCraig/cleanroom-review/blob/main/docs/REFERENCE.md#rubrics) | Rubrics are Markdown files. Built in: `pr`, `ardupilot`, `security`, `writing-voice`, `pcb`. |
 
 Built-in judges are `claude` (anthropic), `codex` (openai), `gemini`

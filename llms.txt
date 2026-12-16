@@ -23,7 +23,7 @@ For agents:
 - Add `--json` to any command for one envelope on stdout:
   `{"schema", "command", "ok", "exit_code", "data", "error": {"code", "message"}}`.
   Human-readable text moves to stderr.
-- `cleanroom selftest --json` checks the installation offline in about a second.
+- `cleanroom selftest --json` checks the installation offline.
 - `run` refuses (exit 2) a pack whose manifest is not marked clean.
 For live judges, install and authenticate the selected vendor CLI. Use
 `--author-vendor` with `cleanroom run` to exclude the author's vendor.
