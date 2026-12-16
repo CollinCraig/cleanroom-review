@@ -45,7 +45,8 @@ From a source checkout:
     pytest -v
     cleanroom selftest
 
-GitHub Actions runs these checks on Ubuntu with Python 3.10 and 3.12.
+GitHub Actions runs these checks on Ubuntu with Python 3.10, 3.12, and 3.13,
+and smoke tests the built wheel from a fresh virtual environment.
 Tests cover unit behavior, offline CLI flows, wheel contents, and byte-for-byte
 skill parity. Adapter tests use local stand-ins. Live external model API calls
 are outside CI coverage.

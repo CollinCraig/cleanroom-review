@@ -11,17 +11,29 @@ requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "cleanroom-review contributors" }]
-keywords = ["code-review", "llm", "redaction", "cli", "agent-skill"]
+keywords = [
+    "code-review",
+    "llm",
+    "redaction",
+    "secret-scanning",
+    "cli",
+    "agent-skill",
+    "claude-code",
+    "codex",
+    "gemini",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
     "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = []
@@ -34,7 +46,9 @@ cleanroom = "cleanroom.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/CollinCraig/cleanroom-review"
+Repository = "https://github.com/CollinCraig/cleanroom-review"
 Issues = "https://github.com/CollinCraig/cleanroom-review/issues"
+Changelog = "https://github.com/CollinCraig/cleanroom-review/blob/main/CHANGELOG.md"
 
 # Editable installs use a plain .pth entry for src/, so
 # `pip install --no-build-isolation -e .` needs nothing beyond hatchling.
@@ -50,7 +64,19 @@ packages = ["src/cleanroom"]
 "rubrics" = "cleanroom/builtin_rubrics"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "rubrics", "presets", "tests", "README.md", "SKILL.md", ".agents/skills/cleanroom-review/SKILL.md", "llms.txt", "LICENSE", "pyproject.toml"]
+include = [
+    "src",
+    "rubrics",
+    "presets",
+    "tests",
+    "README.md",
+    "CHANGELOG.md",
+    "SKILL.md",
+    ".agents/skills/cleanroom-review/SKILL.md",
+    "llms.txt",
+    "LICENSE",
+    "pyproject.toml",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

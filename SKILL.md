@@ -29,13 +29,15 @@ vendor. Judges receive the code and any identifying details that survive redacti
 cleanroom --version
 ```
 
-If the command is missing, install it from the CLI source checkout using Python 3.10+:
+If the command is missing, install it with Python 3.10+:
 
 ```
-pipx install .
+pipx install git+https://github.com/CollinCraig/cleanroom-review.git
 ```
 
-or run it without installing: `uvx --from . cleanroom --version`.
+or run it without installing:
+`uvx --from git+https://github.com/CollinCraig/cleanroom-review.git cleanroom --version`.
+From a CLI source checkout, `pipx install .` works too.
 
 ## The three commands
 

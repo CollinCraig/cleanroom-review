@@ -1,8 +1,15 @@
 # cleanroom-review
 
 [![CI](https://github.com/CollinCraig/cleanroom-review/actions/workflows/ci.yml/badge.svg)](https://github.com/CollinCraig/cleanroom-review/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab)](https://github.com/CollinCraig/cleanroom-review/blob/main/pyproject.toml)
+[![Zero dependencies](https://img.shields.io/badge/dependencies-none-2ea44f)](https://github.com/CollinCraig/cleanroom-review/blob/main/pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/CollinCraig/cleanroom-review/blob/main/LICENSE)
 
-Blind, vendor-rotated cold reviews for diffs and documents.
+A reviewer model from the same vendor as the author, or one that can see who
+wrote a change, may not judge it cold. A diff sent to an outside model can
+also carry your name, email, home paths, and tokens along with the code.
+
+![Terminal output of the offline demo: a pack holding a token is refused, the name, email, path, and issue number are redacted, a same-vendor judge is refused, and the gate fails on a mock judge's blocker](https://raw.githubusercontent.com/CollinCraig/cleanroom-review/main/docs/assets/cleanroom-preview.png)
 
 `cleanroom` packs a change into a redacted bundle, hands it to judges from
 other model vendors when you specify the author's vendor, runs each judge in an empty
@@ -10,28 +17,95 @@ scratch directory, and turns their verdicts into a pass/fail gate.
 
 - Python 3.10+, standard library only, no runtime dependencies.
 - Works offline with a deterministic `mock` judge.
-- MIT licensed. See [LICENSE](LICENSE).
+- MIT licensed. See [LICENSE](https://github.com/CollinCraig/cleanroom-review/blob/main/LICENSE).
 
-The [CLI rubrics](rubrics/) define the verdict format used by the automated
-gate. For reviews in web chats or IDEs, use the [standalone presets](presets/)
-and the [manual review workflow](SKILL.md#manual-review-workflow).
+The [CLI rubrics](https://github.com/CollinCraig/cleanroom-review/tree/main/rubrics) define the verdict format used by the automated
+gate. For reviews in web chats or IDEs, use the [standalone presets](https://github.com/CollinCraig/cleanroom-review/tree/main/presets)
+and the [manual review workflow](https://github.com/CollinCraig/cleanroom-review/blob/main/SKILL.md#manual-review-workflow).
 
 | Standalone preset | Review focus |
 | --- | --- |
-| [Code PR](presets/code-pr.md) | Verbatim diff and optional read-only upstream context |
-| [Site and portfolio](presets/site-portfolio.md) | Role-specific hiring feedback |
-| [Writing](presets/writing.md) | Technical drafts and documentation |
-| [Repo gardening](presets/repo-gardening.md) | Repository instructions, scripts, and checks |
+| [Code PR](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/code-pr.md) | Verbatim diff and optional read-only upstream context |
+| [Site and portfolio](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/site-portfolio.md) | Role-specific hiring feedback |
+| [Writing](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/writing.md) | Technical drafts and documentation |
+| [Repo gardening](https://github.com/CollinCraig/cleanroom-review/blob/main/presets/repo-gardening.md) | Repository instructions, scripts, and checks |
 
 ## Quickstart
 
-From the CLI source checkout (the directory containing `pyproject.toml`):
+Run it once without installing (needs [uv](https://docs.astral.sh/uv/)):
 
 ```
-pipx install .
+uvx --from git+https://github.com/CollinCraig/cleanroom-review.git cleanroom --help
 ```
 
-Then, inside a git repository:
+Or install the `cleanroom` command with Python 3.10 or later:
+
+```
+uv tool install git+https://github.com/CollinCraig/cleanroom-review.git
+pipx install git+https://github.com/CollinCraig/cleanroom-review.git
+pip install git+https://github.com/CollinCraig/cleanroom-review.git
+```
+
+The package is not on PyPI yet. After the first release there, the same
+commands work as `uvx --from cleanroom-review cleanroom --help` and
+`pipx install cleanroom-review`.
+
+`cleanroom selftest` checks an installation offline.
+
+### Try it offline
+
+This demo needs no network, no model, no git repository, and no API keys. It
+uses the deterministic `mock` judge, and the commands below are the ones in
+the preview image. Paste them into bash or zsh (macOS, Linux, WSL, or Git
+Bash) with `cleanroom` installed.
+
+Make a scratch folder with three inputs: a note that names a person, a fake
+GitHub token for the leak check to catch, and a canned review for a mock
+judge.
+
+```sh
+(
+mkdir cleanroom-demo || exit 1
+cd ./cleanroom-demo || exit 1
+cat > notes.md <<'EOF'
+# Upload retry notes
+
+Owner: Jane Tester <jane.tester@example.com>
+Repro logs live in /home/jane/upload-svc/logs.
+Tracked in #482.
+EOF
+python3 -c 'print("token = \"ghp_" + "a1B2" * 9 + "\"")' > config.py
+cat > mock.json <<'EOF'
+{"mock:strict": {"verdict": "REQUEST-CHANGES", "score": 4, "findings": [{"severity": "blocker", "file": "context/notes.md", "line": 4, "claim": "Log location is hard-coded.", "fix": "Read it from config."}]}}
+EOF
+) && cd ./cleanroom-demo
+```
+
+Pack both files. The leak check finds the token and the command exits 1.
+Pack the note alone and it passes. The packed copy has placeholders where the
+name, email, home path, and issue number were, and `verify-pack` scans it
+again against its manifest checksums:
+
+```sh
+cleanroom pack --files notes.md config.py --author "Jane Tester" --output pack-leaky
+cleanroom pack --files notes.md --author "Jane Tester" --output pack
+cat pack/context/notes.md
+cleanroom verify-pack pack
+```
+
+Ask for a judge from the author's vendor and `run` refuses before starting
+it (exit 1). Two mock judges then review the pack. `mock:strict` returns the
+canned blocker from `mock.json`, so the gate fails with exit 1:
+
+```sh
+cleanroom run --pack pack --judges claude --rubric pr --author-vendor anthropic
+cleanroom run --pack pack --judges mock:a,mock:strict --rubric pr --author-vendor anthropic --mock-config mock.json --output report.json
+cleanroom gate --report report.json
+```
+
+### Review your own change
+
+Inside a git repository:
 
 ```
 cleanroom pack origin/main..HEAD --output .cleanroom/pack
@@ -43,20 +117,28 @@ Add `.cleanroom/` to your `.gitignore`. `pack` writes the redacted bundle and le
 CLIs you name (`codex`, `gemini`, `claude`) installed and signed in. `gate`
 exits 0 on pass and 1 on fail.
 
-`cleanroom selftest` checks an installation offline in under a second.
-
 To try it with no model access at all:
 
 ```
 cleanroom run --pack .cleanroom/pack --judges mock --rubric pr
 ```
 
-Other ways to run it from the CLI source checkout:
+### Install the agent skill
 
+[SKILL.md](https://github.com/CollinCraig/cleanroom-review/blob/main/SKILL.md) teaches a coding agent to run this flow
+without anchoring the judges. The agent needs the `cleanroom` command on its
+`PATH`. For Claude Code, install it as a personal skill:
+
+```sh
+mkdir -p ~/.claude/skills/cleanroom-review
+curl -fsSL https://raw.githubusercontent.com/CollinCraig/cleanroom-review/main/SKILL.md -o ~/.claude/skills/cleanroom-review/SKILL.md
 ```
-pip install .
-uvx --from . cleanroom --help
-```
+
+To share it with everyone working in one repository, commit the same file as
+`.claude/skills/cleanroom-review/SKILL.md` there. This repository also keeps
+a copy at `.agents/skills/cleanroom-review/SKILL.md` for agents that load
+skills from `.agents/skills/`. For other agents, such as Codex CLI or Gemini
+CLI, put `SKILL.md` wherever that agent loads skills or instructions from.
 
 ## What judges see
 
@@ -484,9 +566,9 @@ token, private key, or password assignment.
 
 ## Agent skill
 
-[SKILL.md](SKILL.md) teaches a coding agent to run this flow without
-anchoring the judges. The skill gives shell commands that an agent can follow. Copy or
-symlink this repository into your agent's skills directory.
+[SKILL.md](https://github.com/CollinCraig/cleanroom-review/blob/main/SKILL.md) teaches a coding agent to run this flow without
+anchoring the judges. The skill gives shell commands that an agent can follow.
+See [Install the agent skill](#install-the-agent-skill).
 
 ## Limits
 
@@ -502,6 +584,10 @@ symlink this repository into your agent's skills directory.
 
 ## Development
 
+To install from a source checkout (the directory containing `pyproject.toml`),
+run `pipx install .` or `uvx --from . cleanroom --help`. For a development
+environment:
+
 ```
 python -m venv .venv
 .venv/bin/pip install hatchling
@@ -516,8 +602,22 @@ On Windows the executables are under `.venv\Scripts\`. With `uv`:
 The rubrics in `rubrics/` are the only copy. The wheel build includes that
 directory as `cleanroom/builtin_rubrics`, and a source checkout reads it in place.
 
+`python scripts/wheel_smoke.py dist/<wheel>` installs a built wheel into a
+fresh virtual environment and runs the CLI and the offline demo from outside
+the source tree. CI runs it on Python 3.10 and 3.13.
+
+## Releases
+
+Changes are listed in [CHANGELOG.md](https://github.com/CollinCraig/cleanroom-review/blob/main/CHANGELOG.md). Pushing a tag
+`vX.Y.Z` runs the release workflow: it checks that the tag matches the version
+in `pyproject.toml` and a `## [X.Y.Z]` changelog section, runs the tests,
+builds and checks the distributions, and creates the GitHub release. It
+refuses to overwrite an existing release. PyPI publishing uses Trusted
+Publishing and runs only when the repository variable `PYPI_PUBLISH` is
+`true`.
+
 ## License
 
-[MIT License](LICENSE). Copyright (c) 2026 Collin Craig.
+[MIT License](https://github.com/CollinCraig/cleanroom-review/blob/main/LICENSE). Copyright (c) 2026 Collin Craig.
 
 The CLI source also carries the notice Copyright (c) 2026 cleanroom-review contributors.
