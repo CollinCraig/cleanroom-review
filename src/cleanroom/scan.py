@@ -70,7 +70,7 @@ FOLDED_RULE_CATEGORIES = frozenset({"email", "author"})
 def _first_hit(rule: Rule, text: str) -> int | None:
     for match in rule.regex.finditer(text):
         if rule.validator is None or rule.validator(match):
-            return match.start()
+            return match.start(rule.group)
     return None
 
 

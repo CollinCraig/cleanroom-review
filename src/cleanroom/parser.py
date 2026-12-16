@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from cleanroom.patterns import fold_simple
+
 VERDICTS = ("MERGE-QUALITY", "REQUEST-CHANGES", "CLOSE-IT")
 SEVERITIES = ("blocker", "should", "nit")
 
@@ -57,18 +59,29 @@ _TAG_ANYWHERE_RE = re.compile(
 )
 # A bare severity word that leads the finding with no punctuation: "Blocker app.py:5 ...".
 _BARE_LEADING_RE = re.compile(r"^(?P<w>blocker|should[- ]fix|nit(?:pick)?)\s+", re.IGNORECASE)
+# Outside FINDINGS: a bracketed or parenthesized tag anywhere in a line ("[blocker]",
+# "( should fix )"), or a severity word used as a label at its start ("Blocker: ...").
+_TAG_IN_LINE_RE = re.compile(r"[\[(]\s*(?P<w>" + _SEVERITY_WORD + r")\s*[\])]", re.IGNORECASE)
+_LEADING_LABEL_RE = re.compile(r"^(?P<w>" + _SEVERITY_WORD + r")\s*:", re.IGNORECASE)
 _BLOCKER_WORD_RE = re.compile(r"\bblockers?\b", re.IGNORECASE)
 _TAG_WINDOW = 80
 _PATH_CHARS = r"A-Za-z0-9_./\\@+~\[\]-"
 _LOCATION_RE = re.compile(
     r"^(?P<file>[" + _PATH_CHARS + r"]+):(?P<line>\d+)(?:[" + _DASHES + r"](?P<end>\d+))?(?::\d+)?"
 )
+# A file name with no line: a run of path characters that holds ".", "/" or "\\"
+# and ends in a letter, digit, "_" or "]". The run is always matched whole (what
+# may follow it is not a path character), so checking for the separator with a
+# lookahead first is the same test without the quadratic backtracking of
+# "[...]*[./\\][...]*" on a long run of dots.
 _FILE_ONLY_RE = re.compile(
-    r"^(?P<file>[" + _PATH_CHARS + r"]*[./\\][" + _PATH_CHARS + r"]*[A-Za-z0-9_\]])"
+    r"^(?=[" + _PATH_CHARS + r"]*[./\\])(?P<file>[" + _PATH_CHARS + r"]*[A-Za-z0-9_\]])"
     r"(?=\s+[" + _DASHES + r"]\s|:\s|\s*$)"
 )
 _SEPARATOR_RE = re.compile(r"^\s*[:" + _DASHES + r"]+\s*")
-_FIX_RE = re.compile(r"\s*\bfix\s*:\s*", re.IGNORECASE)
+# No leading "\s*": the claim is stripped anyway, and one made the search
+# quadratic on a long run of spaces.
+_FIX_RE = re.compile(r"\bfix\s*:\s*", re.IGNORECASE)
 _NONE_RE = re.compile(
     r"^\(?\s*(?:none|no findings|n/a)(?:\s+(?:found|identified|noted))?\s*[.!]?\s*\)?$",
     re.IGNORECASE,
@@ -98,7 +111,7 @@ def _number(value: float) -> int | float:
 
 def _bullet_items(lines: list[str]) -> list[str]:
     """Group lines into bullet items, folding wrapped lines and nested bullets in."""
-    items: list[str] = []
+    items: list[list[str]] = []
     base_indent: int | None = None
     for raw in lines:
         if not raw.strip():
@@ -110,10 +123,11 @@ def _bullet_items(lines: list[str]) -> list[str]:
             base_indent = indent
         top_level = bullet is not None and indent <= (base_indent or 0)
         if top_level or not items or (bullet and _find_severity(cleaned)[0]):
-            items.append(cleaned)
+            items.append([cleaned])
         else:
-            items[-1] = f"{items[-1]} {cleaned}"
-    return [item for item in items if item]
+            items[-1].append(cleaned)
+    # Joined once at the end: re-joining on every wrapped line was quadratic.
+    return [item for item in (" ".join(parts) for parts in items) if item]
 
 
 def _find_severity(text: str) -> tuple[str | None, str]:
@@ -196,22 +210,69 @@ def _is_section_boundary(raw: str, header: re.Match[str]) -> bool:
 
 
 def _outside_items(lines: list[str]) -> list[str]:
-    """Bullets (with their indented continuation lines) from text outside FINDINGS."""
-    items: list[str] = []
+    """Every line of text outside FINDINGS as an item, bullet or not.
+
+    An indented line that follows an item, and is not a bullet itself, continues it.
+    """
+    items: list[list[str]] = []
     open_item = False
     for raw in lines:
         if not raw.strip():
             open_item = False
             continue
         bullet = _BULLET_RE.match(raw)
-        if bullet:
-            items.append(_strip_markup(raw[bullet.end() :]))
-            open_item = True
-        elif open_item and raw[:1].isspace():
-            items[-1] = f"{items[-1]} {_strip_markup(raw)}"
+        text = _strip_markup(raw[bullet.end() :] if bullet else raw)
+        if open_item and not bullet and raw[:1].isspace():
+            items[-1].append(text)
         else:
-            open_item = False
-    return [item for item in items if item]
+            items.append([text])
+            open_item = True
+    return [item for item in (" ".join(parts).strip() for parts in items) if item]
+
+
+def _outside_severity(item: str) -> str | None:
+    """The most severe tag in text outside FINDINGS, wherever it sits in the line.
+
+    The text is folded first (see `fold_simple`), so fullwidth brackets, lookalike
+    letters, or an invisible character inside a tag cannot hide it.
+    """
+    folded = fold_simple(item)
+    words = [match.group("w") for match in _TAG_IN_LINE_RE.finditer(folded)]
+    label = _LEADING_LABEL_RE.match(folded)
+    if label:
+        words.append(label.group("w"))
+    bare = _BARE_LEADING_RE.match(folded)
+    if bare:
+        rest = folded[bare.end() :]
+        if _LOCATION_RE.match(rest) or _FILE_ONLY_RE.match(rest):
+            words.append(bare.group("w"))
+    found = {_normalize_severity(word) for word in words}
+    return next((severity for severity in SEVERITIES if severity in found), None)
+
+
+def _recovered_finding(item: str, severity: str) -> dict:
+    """A tagged finding from outside FINDINGS, at the most severe tag it carries.
+
+    The line is also read from that tag on, so prose before the tag ("Fine, but
+    [blocker] app.py:5 - ...") does not hide the location; whichever reading finds
+    a location wins, which keeps "app.py:4 [blocker] ..." working too.
+    """
+    start = next(
+        (
+            match.start()
+            for match in _TAG_IN_LINE_RE.finditer(item)
+            if _normalize_severity(match.group("w")) == severity
+        ),
+        0,
+    )
+    readings = [parse_finding(text)[0] for text in ([item, item[start:]] if start else [item])]
+    parsed = [finding for finding in readings if finding is not None]
+    finding = next((finding for finding in parsed if finding["file"]), None)
+    finding = finding or (parsed[0] if parsed else None)
+    if finding is None:
+        # A tag with no claim beside it ("SUMMARY: [blocker]") is still a finding.
+        finding = {"file": None, "line": None, "end_line": None, "claim": item, "fix": None}
+    return {**finding, "severity": severity}
 
 
 def parse_review(text: str) -> dict:
@@ -219,8 +280,9 @@ def parse_review(text: str) -> dict:
 
     Fails closed on structure: a header-looking line inside a section only ends
     it when it is an unmistakable header, VERDICT and SCORE lines never end a
-    section, and tagged findings found anywhere outside FINDINGS are kept (with a
-    warning that fails the gate) rather than dropped.
+    section, and tagged findings found anywhere outside FINDINGS (any line, bullet
+    or not, and the text after a VERDICT, SCORE, SUMMARY, or STRENGTHS header) are
+    kept, with a warning that fails the gate, rather than dropped.
     """
     warnings: list[str] = []
     sections: dict[str, list[str]] = {"summary": [], "findings": [], "strengths": []}
@@ -228,16 +290,16 @@ def parse_review(text: str) -> dict:
     verdict_lines: list[str] = []
     score_lines: list[str] = []
     current: str | None = None
-    lines = text.splitlines()
-    # Where each line went: a section name, "header", or None (outside every section).
-    placement: list[str | None] = []
+    # Text outside FINDINGS, in runs that every header and FINDINGS line ends. The
+    # text after a header other than FINDINGS opens the run that follows it.
+    outside: list[list[str]] = [[]]
 
-    for raw in lines:
+    for raw in text.splitlines():
         header = _HEADER_RE.match(_strip_markup(raw))
         if header and (current is None or _is_section_boundary(raw, header)):
             key = header.group("key").lower()
             rest = (header.group("rest") or "").strip()
-            placement.append("header")
+            outside.append([rest] if rest and key != "findings" else [])
             if key == "verdict":
                 verdict_lines.append(rest)
             elif key == "score":
@@ -248,9 +310,13 @@ def parse_review(text: str) -> dict:
                 if rest:
                     sections[key].append(rest)
             continue
-        placement.append(current)
         if current:
             sections[current].append(raw)
+        if current == "findings":
+            if outside[-1]:
+                outside.append([])
+        else:
+            outside[-1].append(raw)
 
     # Verdict. A line listing several options is the echoed template, not an answer.
     candidates: set[str] = set()
@@ -295,43 +361,31 @@ def parse_review(text: str) -> dict:
 
     # Findings.
     findings: list[dict] = []
-    if "findings" in seen_sections:
-        items = _bullet_items(sections["findings"])
-    else:
-        # No section header: recover only bullets that carry an explicit [severity] tag.
-        items = [
-            item
-            for item in _bullet_items(text.splitlines())
-            if _TAG_ANYWHERE_RE.search(item, 0, _TAG_WINDOW)
-        ]
-        warnings.append(
-            f"no FINDINGS section found; recovered {len(items)} tagged finding(s) from the text"
-        )
-    for item in items:
+    for item in _bullet_items(sections["findings"]):
         finding, warning = parse_finding(item)
         if finding is not None:
             findings.append(finding)
         if warning:
             warnings.append(warning)
 
+    # A tagged line anywhere outside FINDINGS is a finding too, whatever the line:
+    # a bullet, prose, or the text after a header ("SUMMARY: [blocker] ...").
+    recovered = [
+        _recovered_finding(item, severity)
+        for run in outside
+        for item in _outside_items(run)
+        if (severity := _outside_severity(item))
+    ]
+    findings += recovered
     if "findings" in seen_sections:
-        # Tagged bullets anywhere else in the reply are findings too. Finding one
-        # means the section structure did not hold, so it is kept and flagged.
-        runs: list[list[str]] = [[]]
-        for raw, where in zip(lines, placement, strict=True):
-            if where in ("findings", "header"):
-                runs.append([])
-            else:
-                runs[-1].append(raw)
-        for run in runs:
-            for item in _outside_items(run):
-                if not _TAG_ANYWHERE_RE.search(item, 0, _TAG_WINDOW):
-                    continue
-                finding, _warning = parse_finding(item)
-                if finding is None:
-                    continue
-                findings.append(finding)
-                warnings.append(f"{RECOVERED_OUTSIDE_WARNING} ([{finding['severity']}])")
+        # The section structure did not hold, so each one is flagged to fail the gate.
+        warnings += [
+            f"{RECOVERED_OUTSIDE_WARNING} ([{finding['severity']}])" for finding in recovered
+        ]
+    else:
+        warnings.append(
+            f"no FINDINGS section found; recovered {len(recovered)} tagged finding(s) from the text"
+        )
 
     strengths = [item for item in _bullet_items(sections["strengths"]) if not _NONE_RE.match(item)]
     summary_lines = [_strip_markup(line) for line in sections["summary"]]

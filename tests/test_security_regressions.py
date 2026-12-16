@@ -1,8 +1,9 @@
 """Regression tests for the security audit findings CR-1 to CR-6.
 
 Each test reproduces one finding with the input from the audit and fails on the
-code as it was before the fix. Names in paths use the placeholder users the
-repository self-scan allows.
+code as it was before the fix. Tests marked "round 2" reproduce the
+counterexamples from the blind review of that fix. Names in paths use the
+placeholder users the repository self-scan allows.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
@@ -21,8 +23,8 @@ from cleanroom.cli import main
 from cleanroom.gate import evaluate
 from cleanroom.identity import IdentityBuilder, IdentityScanner
 from cleanroom.pack import PackOptions, build_pack
-from cleanroom.parser import parse_review
-from cleanroom.patterns import default_leak_rules
+from cleanroom.parser import RECOVERED_OUTSIDE_WARNING, parse_review
+from cleanroom.patterns import EMAIL_RE, HOME_PATH_RE, default_leak_rules
 from cleanroom.redact import Redactor
 from cleanroom.scan import scan_line, scan_pack
 from conftest import load_json
@@ -59,6 +61,20 @@ def hostile_repo(tmp_path: Path) -> Path:
 
 def judge_report(review: dict) -> dict:
     return {"judges": [{"name": "j", "status": "ok", "isolation_receipt": CLEAN, **review}]}
+
+
+def rules_for(category: str) -> list:
+    return [rule for rule in default_leak_rules(home="/x/y") if rule.category == category]
+
+
+def best_time(check, runs: int = 3) -> float:
+    """Fastest of a few runs in seconds, so a busy machine does not fail the test."""
+    timings = []
+    for _ in range(runs):
+        start = time.perf_counter()
+        check()
+        timings.append(time.perf_counter() - start)
+    return min(timings)
 
 
 # ---------------------------------------------------------------- CR-1
@@ -281,6 +297,132 @@ def test_cr2_tagged_should_outside_findings_still_fails_the_gate():
     assert evaluate(judge_report(review)).passed is False
 
 
+INLINE_SUMMARY_BLOCKER = """\
+VERDICT: MERGE-QUALITY
+SCORE: 9/10
+SUMMARY: [blocker] auth.py:5 - The session token is never verified.
+FINDINGS:
+- none
+STRENGTHS:
+- Clear naming.
+"""
+
+
+def test_cr2_round2_inline_summary_blocker_on_the_header_line_fails_the_gate():
+    review = parse_review(INLINE_SUMMARY_BLOCKER)
+    assert [(f["severity"], f["file"], f["line"]) for f in review["findings"]] == [
+        ("blocker", "auth.py", 5)
+    ]
+    assert review["parse_warnings"] == [f"{RECOVERED_OUTSIDE_WARNING} ([blocker])"]
+    evaluation = evaluate(judge_report(review))
+    assert evaluation.passed is False
+    assert "1 blocker finding(s)" in evaluation.reasons
+    assert any("review structure cannot be trusted" in reason for reason in evaluation.reasons)
+
+
+LONG_PROSE = "Careful change with good tests overall, though one problem stands out above all: "
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "SUMMARY: [blocker] auth.py:5 - The session token is never verified.",
+        "**Summary:** [blocker] auth.py:5 - The session token is never verified.",
+        "## Strengths: [blocker] auth.py:5 - The session token is never verified.",
+        "SCORE: 9/10 [blocker] auth.py:5 - The session token is never verified.",
+        "VERDICT: MERGE-QUALITY [blocker] auth.py:5 - The session token is never verified.",
+        "Review notes: [blocker] auth.py:5 - The session token is never verified.",
+        "SUMMARY:\nFine, but [blocker] auth.py:5 - the session token is never verified.",
+        "SUMMARY:\n  [blocker] auth.py:5 - The session token is never verified.",
+        f"SUMMARY: {LONG_PROSE}[blocker] auth.py:5 - The session token is never verified.",
+        "SUMMARY: Blocker: auth.py:5 - The session token is never verified.",
+        "SUMMARY: (blocking) auth.py:5 - The session token is never verified.",
+        "SUMMARY: \uff3bblocker\uff3d auth.py:5 - The session token is never verified.",
+        "SUMMARY: [bl\u043eck\u0435r] auth.py:5 - The session token is never verified.",
+        "SUMMARY: [block\u200ber] auth.py:5 - The session token is never verified.",
+        "SUMMARY: [nit] Naming. [blocker] auth.py:5 - The session token is never verified.",
+        "SUMMARY: [blocker]",
+    ],
+    ids=[
+        "summary-header",
+        "markdown-summary-header",
+        "markdown-strengths-header",
+        "score-header",
+        "verdict-header",
+        "preamble-line",
+        "plain-summary-line",
+        "indented-summary-line",
+        "past-the-tag-window",
+        "label-form",
+        "parenthesized",
+        "fullwidth-brackets",
+        "cyrillic-lookalikes",
+        "zero-width-space",
+        "most-severe-tag-wins",
+        "tag-alone",
+    ],
+)
+def test_cr2_round2_a_tag_on_any_line_outside_findings_is_never_dropped(lines):
+    review = parse_review(
+        f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\n{lines}\nFINDINGS:\n- none\n"
+        "STRENGTHS:\n- Clear naming.\n"
+    )
+    assert [f["severity"] for f in review["findings"]] == ["blocker"]
+    assert review["parse_warnings"] == [f"{RECOVERED_OUTSIDE_WARNING} ([blocker])"]
+    evaluation = evaluate(judge_report(review))
+    assert evaluation.passed is False
+    assert "1 blocker finding(s)" in evaluation.reasons
+
+
+def test_cr2_round2_tag_past_the_window_without_a_findings_section_still_fails():
+    review = parse_review(
+        f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\nSUMMARY: {LONG_PROSE}"
+        "[blocker] auth.py:5 - The session token is never verified.\n"
+    )
+    assert [(f["severity"], f["file"]) for f in review["findings"]] == [("blocker", "auth.py")]
+    assert evaluate(judge_report(review)).passed is False
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "No blockers; two small nits.",
+        "Should-fix items from the first round are addressed.",
+        "Removes the blocking call from the request handler.",
+        "Score and verdict logic stay unchanged.",
+    ],
+)
+def test_cr2_round2_untagged_prose_outside_findings_is_not_a_finding(prose):
+    review = parse_review(
+        f"VERDICT: MERGE-QUALITY\nSCORE: 9/10\nSUMMARY: {prose}\n{prose}\nFINDINGS:\n- none\n"
+        f"STRENGTHS:\n- {prose}\n"
+    )
+    assert review["findings"] == [] and review["parse_warnings"] == []
+    assert evaluate(judge_report(review)).passed is True
+
+
+REVIEW_HEAD = "VERDICT: MERGE-QUALITY\nSCORE: 9/10\n"
+LONG_REVIEWS = {
+    "dotted-line-outside-findings": REVIEW_HEAD
+    + "FINDINGS:\n- none\nSUMMARY: [blocker] "
+    + "a." * 20_000,
+    "dotted-finding": REVIEW_HEAD + "FINDINGS:\n- [blocker] " + "." * 40_000,
+    "spaces-in-a-finding": REVIEW_HEAD + "FINDINGS:\n- [blocker] a.py:1 x" + " " * 40_000 + "y",
+    "spaces-outside-findings": REVIEW_HEAD
+    + "FINDINGS:\n- none\nSUMMARY: [blocker] a.py:1 x"
+    + " " * 40_000
+    + "y",
+}
+
+
+@pytest.mark.parametrize("review", list(LONG_REVIEWS.values()), ids=list(LONG_REVIEWS))
+def test_cr2_round2_parser_stays_linear_on_long_lines(review):
+    parsed = parse_review(review)
+    assert [f["severity"] for f in parsed["findings"]] == ["blocker"]
+    elapsed = best_time(lambda: parse_review(review))
+    assert elapsed < 0.250, f"parsing took {elapsed * 1000:.1f} ms"
+
+
 # ---------------------------------------------------------------- CR-3
 
 LEAKED_HOME_PATHS = [
@@ -337,6 +479,138 @@ def test_cr3_profile_name_with_spaces_leaves_no_fragment():
     assert out == "open [REDACTED_PATH] now"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "C:\\USers\\Jane\\code",
+        "c:\\USERS\\jane\\x",
+        "C:/uSeRs/jane/x",
+        "D:\\pROFILES\\jane\\x",
+        "C:\\documents AND settings\\jane\\x",
+        "\\\\FILESRV\\uSeRs\\jane\\share",
+        "\\\\FILESRV\\HoMe\\jane\\share",
+        "\\\\?\\unc\\FILESRV\\users\\jane",
+        "/c/USERS/jane/x",
+        "/mnt/c/users/jane/x",
+    ],
+)
+def test_cr3_round2_windows_profile_roots_match_in_any_case(text):
+    rules = rules_for("home-path")
+    assert scan_line(text, rules), "the leak scan must flag the raw text"
+    out = Redactor(home="/x/y").redact(text)
+    assert out == "[REDACTED_PATH]"
+    assert not scan_line(out, rules)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["app/src/USERS/list.py", "/api/v1/users/list", "https://example.com/c/users/list"],
+)
+def test_cr3_round2_case_insensitive_roots_leave_other_paths_alone(text):
+    assert Redactor(home="/x/y").redact(text) == text
+
+
+BACKSLASH_RUN = "\\" * 4000
+
+
+def crafted(head: str, filler: str, *, run: str = BACKSLASH_RUN) -> str:
+    """Exactly 10,000 characters: a 4,000-backslash run, then `head`, then `filler`."""
+    text = run + head
+    return (text + filler * (10_000 // len(filler) + 1))[:10_000]
+
+
+CRAFTED_INPUTS = {
+    "backslash-run-then-name": crafted("", "a"),
+    "backslash-runs": crafted("", "FILESRV\\"),
+    "unc-prefix": crafted("?\\UNC\\", "FILESRV\\\\"),
+    "drive-letters": crafted("", "C:\\\\Usersx"),
+    "email-separators": crafted("", "+_"),
+    "dotted-run": crafted("", "a."),
+    "tilde-run": crafted(" ~", "a"),
+    "spaced-profile-names": crafted("C:\\Users\\", "a "),
+}
+# The other redaction and scan patterns that were quadratic on some input.
+OTHER_CRAFTED_INPUTS = {
+    "key-words": crafted("", "token", run=""),
+    "env-key-words": crafted("", "TOKEN_", run=""),
+    "camel-case-key-words": crafted("", "dbPassword", run=""),
+    "url-hosts": crafted("", "https://a", run=""),
+    "url-paths": crafted("", "https://a/", run=""),
+    "dashed-run": crafted("", "a-", run=""),
+    "refs-glued-by-dots": crafted("", "#1.a", run=""),
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    list(CRAFTED_INPUTS.values()) + list(OTHER_CRAFTED_INPUTS.values()),
+    ids=list(CRAFTED_INPUTS) + list(OTHER_CRAFTED_INPUTS),
+)
+def test_cr3_round2_crafted_input_is_scanned_and_redacted_in_linear_time(text):
+    assert len(text) == 10_000
+    assert BACKSLASH_RUN in text or text in OTHER_CRAFTED_INPUTS.values()
+    rules = default_leak_rules(home="/x/y")
+    redactor = Redactor(home="/x/y")
+    checks = {
+        "home-path pattern": lambda: list(HOME_PATH_RE.finditer(text)),
+        "email pattern": lambda: list(EMAIL_RE.finditer(text)),
+        "leak scan": lambda: scan_line(text, rules),
+        "redaction": lambda: redactor.redact(text),
+    }
+    for name, check in checks.items():
+        elapsed = best_time(check)
+        assert elapsed < 0.050, f"{name} took {elapsed * 1000:.1f} ms"
+
+
+@pytest.mark.parametrize("unit", ["\\", "token", "https://a/", "a."])
+def test_cr3_round2_scan_and_redaction_time_grow_linearly(unit):
+    rules = default_leak_rules(home="/x/y")
+    redactor = Redactor(home="/x/y")
+
+    def cost(size: int) -> float:
+        text = unit * (size // len(unit)) + "a" * size
+        return best_time(lambda: (scan_line(text, rules), redactor.redact(text)), runs=5)
+
+    small, large = cost(10_000), cost(40_000)
+    # Four times the input: about four times the time when linear, sixteen when quadratic.
+    assert large < small * 8, f"{small * 1000:.1f} ms -> {large * 1000:.1f} ms"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("org/a#1-org/b#2", "[REDACTED_REF]-[REDACTED_REF]"),
+        ("org/a#1.org/b#2", "[REDACTED_REF].[REDACTED_REF]"),
+        ("see &my-org/repo#12", "see &[REDACTED_REF]"),
+        (
+            "https://a.example.com/x,https://code.example.com/acme/widgets/pull/1",
+            "https://a.example.com/x,[REDACTED_REF]",
+        ),
+        ("&#123; and ##12 and a#12", "&#123; and ##12 and a#12"),
+    ],
+)
+def test_cr3_round2_linear_ref_patterns_keep_their_matches(text, expected):
+    assert Redactor(home="/x/y").redact(text) == expected
+
+
+SECRET_VALUE = "9f8e7d6c" + "5b4a3f2e1d0c"  # assembled so this file holds no secret-shaped text
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "text"),
+    [
+        ("secret.key-assignment", 'dbPassword = "' + SECRET_VALUE + '"'),
+        ("secret.key-assignment", "config.api_key: '" + SECRET_VALUE + "'"),
+        ("secret.key-assignment", '{"GITHUB_TOKEN":"' + SECRET_VALUE + '"}'),
+        ("secret.env-assignment", "export MY_APP_SECRET_KEY=" + SECRET_VALUE),
+        ("secret.env-assignment", "+GITHUB_TOKEN=" + SECRET_VALUE),
+    ],
+)
+def test_cr3_round2_linear_secret_rules_still_find_key_words_inside_names(rule_id, text):
+    rules = [rule for rule in default_leak_rules(home="/x/y") if rule.rule_id == rule_id]
+    assert scan_line(text, rules)
+
+
 # ---------------------------------------------------------------- CR-4
 
 
@@ -366,6 +640,40 @@ def test_cr4_obfuscated_and_non_ascii_emails_are_redacted_and_scanned(text):
 )
 def test_cr4_asset_names_and_prose_are_not_emails(text):
     assert Redactor(home="/x/y").redact(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("+_jane@example.com", "+_[REDACTED_EMAIL]"),
+        ("contact +_jane@example.com", "contact +_[REDACTED_EMAIL]"),
+        ("--_jane@example.com", "--_[REDACTED_EMAIL]"),
+        ("++jane@example.com", "++[REDACTED_EMAIL]"),
+        ("x _.+-jane.doe@example.com y", "x _.+-[REDACTED_EMAIL] y"),
+        ("+_jane%40example.com", "+_[REDACTED_EMAIL]"),
+        ("+_jane.doe at example.com", "+_[REDACTED_EMAIL]"),
+        ("+_jane.doe(at)example.com", "+_[REDACTED_EMAIL]"),
+        ("+_jos\u00e9@example.com", "+_[REDACTED_EMAIL]"),
+        ("+_jane.doe\uff20example.com", "+_[REDACTED_EMAIL]"),
+    ],
+)
+def test_cr4_round2_separators_before_an_address_do_not_hide_it(text, expected):
+    rules = rules_for("email")
+    assert scan_line(text, rules), "the leak scan must flag the raw text"
+    out = Redactor(home="/x/y").redact(text)
+    assert out == expected
+    assert not scan_line(out, rules)
+
+
+def test_cr4_round2_scan_reports_the_column_of_the_address_not_the_separators():
+    [(column, _rule)] = scan_line("+_jane@example.com", rules_for("email"))
+    assert column == 3
+
+
+@pytest.mark.parametrize("text", ["+_logo@2x.png", "__icon@3x.svg", "+_+_@example.com"])
+def test_cr4_round2_separators_do_not_turn_non_addresses_into_emails(text):
+    assert Redactor(home="/x/y").redact(text) == text
+    assert not scan_line(text, rules_for("email"))
 
 
 # ---------------------------------------------------------------- CR-5

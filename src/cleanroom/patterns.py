@@ -25,22 +25,29 @@ HUNK_HEADER_RE = re.compile(r"^(@@+ (?:-\d+(?:,\d+)? )+\+\d+(?:,\d+)? @@+)")
 # Email addresses, including non-ASCII local parts and domains (IDN), the
 # URL-encoded "%40", and the "(at)" / "[at]" / " at " spellings people use to
 # dodge scrapers. The fullwidth at sign is caught by matching folded text too
-# (see `fold_text`). The local part must start with a letter or digit so a
+# (see `fold_text`). The reported address starts with a letter or digit, so a
 # leading diff marker ("+" or "-") is never swallowed. Retina asset names such
 # as "logo@2x.png" are not addresses.
 _AT_SIGN = r"(?:@|%40|\s*[(\[{]\s*(?i:at)\s*[)\]}]\s*)"
 _DOMAIN = r"(?:[\w-]+\.)+[^\W\d_]{2,}"
 _NOT_ASSET = r"(?!\dx\.(?:png|jpe?g|gif|webp|svg|avif|ico|bmp)\b)"
-# A match may only start where a run of address characters starts, or one
-# separator later ("+bob@..." after a diff marker, "_jane@..."). Starting inside
+# A match starts only where a run of address characters starts. Starting inside
 # a run would re-scan it from every position: quadratic on a long dotted line.
-_EMAIL_START = r"(?:(?<![\w.%+-])|(?<=[._%+-])(?<![\w.%+-][._%+-]))"
+# Any separators that lead the run ("+bob@..." after a diff marker, "+_jane@...",
+# "--_jane@...") are matched but left outside the EMAIL_GROUP group, which is the
+# part that is reported and replaced. Python's fixed-width lookbehind cannot skip
+# a separator run of any length, so it is consumed instead. The lookahead after
+# it fails at once on a run that holds no letter or digit, which keeps it linear.
+_EMAIL_START = r"(?<![\w.%+-])[._%+-]*(?=[^\W_])"
 _EMAIL_WRITTEN = r"[^\W_][\w.%+-]*?" + _AT_SIGN + _NOT_ASSET + _DOMAIN
 # " at " only between a handle-shaped local part (it has a dot, underscore, or
 # digit) and a domain, so prose such as "hosted at example.com" is left alone.
 # The lookahead keeps this linear: no nested quantifiers over the same letters.
 _EMAIL_SPOKEN = r"(?=[\w%+-]*[._\d])[^\W_][\w.%+-]*\s+(?i:at)\s+" + _DOMAIN
-EMAIL_RE = re.compile(_EMAIL_START + "(?:" + _EMAIL_WRITTEN + "|" + _EMAIL_SPOKEN + ")")
+EMAIL_GROUP = "address"
+EMAIL_RE = re.compile(
+    _EMAIL_START + "(?P<" + EMAIL_GROUP + ">" + _EMAIL_WRITTEN + "|" + _EMAIL_SPOKEN + ")"
+)
 
 # Lookalike letters folded to the Latin letter they imitate, after case folding.
 _CONFUSABLES = str.maketrans(
@@ -123,7 +130,9 @@ _POSIX_LEAD = (
 # Before a drive letter only another letter is ruled out ("\nC:\\Users" in JSON
 # and "-IC:/Users/jane" or "/IC:\Users\jane" flags are still paths).
 _DRIVE_LEAD = r"(?:(?<![A-Za-z])|(?<=\\[ntr])|(?<=[-/][ILBFR]))"
-_WINDOWS_PROFILE_DIR = r"(?:[Uu]sers|USERS|[Pp]rofiles|PROFILES|[Dd]ocuments and [Ss]ettings)"
+# Windows ignores case in paths, so "C:\USers\jane" is as real as "C:\Users\jane".
+_WINDOWS_PROFILE_DIR = r"(?i:users|profiles|documents and settings)"
+_UNC_PROFILE_DIR = r"(?i:users|profiles|documents and settings|home)"
 
 # User home directories, in every spelling the redactor and the scanner must agree on:
 # - Windows profiles on any drive, any slash style, JSON-escaped, with spaces;
@@ -133,6 +142,12 @@ _WINDOWS_PROFILE_DIR = r"(?:[Uu]sers|USERS|[Pp]rofiles|PROFILES|[Dd]ocuments and
 #   /var/home, /export/home, /usr/home, ... roots other systems use;
 # - the ~jane/ shell shorthand for another user's home.
 # Placeholder names such as <name>, $USER or %USERNAME% are deliberately not matched.
+#
+# Every branch runs in linear time. Each repeated separator ([\\/]+, \\+) is
+# followed by something that cannot be a separator, so giving characters back
+# fails at once, and the UNC branch starts only where a backslash run starts
+# (`(?<!\\)`): starting at every backslash of a long run re-scanned the run from
+# each position, which was quadratic.
 HOME_PATH_RE = re.compile(
     r"(?:"
     + _DRIVE_LEAD
@@ -140,13 +155,15 @@ HOME_PATH_RE = re.compile(
     + _WINDOWS_PROFILE_DIR
     + r"[\\/]+"
     + _PROFILE_NAME
-    + r"|\\{2,}(?:\?\\+UNC\\+)?[^\\/\s\"'<>|?*]+\\+(?:"
-    + _WINDOWS_PROFILE_DIR
-    + r"|[Hh]ome|HOME)\\+"
+    + r"|(?<!\\)\\{2,}(?:\?\\+(?i:unc)\\+)?[^\\/\s\"'<>|?*]+\\+"
+    + _UNC_PROFILE_DIR
+    + r"\\+"
     + _PROFILE_NAME
     + r"|"
     + _POSIX_LEAD
-    + r"(?:/mnt)?/[A-Za-z]/Users/"
+    + r"(?:/mnt)?/[A-Za-z]/"
+    + _WINDOWS_PROFILE_DIR
+    + r"/"
     + _PROFILE_NAME
     + r"|"
     + _POSIX_LEAD
@@ -161,14 +178,21 @@ HOME_PATH_RE = re.compile(
 )
 
 # Tracker references. Order matters: URLs first, bare "#123" last.
+# Linear time: a URL's host and path never run on past the next "://", so a
+# line of many URLs is not re-scanned from each one, and an owner/repo prefix
+# starts only where its run starts, not after every "." or "-" inside it. A bare
+# "#123" is still not taken right after a word, "&" ("&#123;"), or "#".
+# An owner/repo prefix may also start right after "#12." or "#12-": that "#12"
+# ended a reference of its own ("org/a#1-org/b#2") and took the start of the run.
+_AFTER_REF = "|".join(rf"(?<=#\d{{{digits}}}[.-])" for digits in range(1, 10))
 REF_RES = (
     re.compile(
-        r"(?:https?://[^\s/]+/(?:\S*?/)?)?"
+        r"(?:https?://(?:(?!://)[^\s/])+/(?:(?:(?!://)\S)*?/)?)?"
         r"\b(?:pull|pulls|issues|merge_requests|discussions)/\d+\b(?:#[\w-]+)?"
     ),
     re.compile(r"\b(?:PR|MR|pull request|merge request|issue|bug)\s*#\d+\b", re.IGNORECASE),
     re.compile(r"\bGH-\d+\b", re.IGNORECASE),
-    re.compile(r"(?<![\w&#])(?:[\w.-]+/[\w.-]+)?#\d+\b"),
+    re.compile(r"(?:(?:(?<![\w.-])|" + _AFTER_REF + r")[\w.-]+/[\w.-]+|(?<![\w&#]))#\d+\b"),
 )
 
 TRAILING_PUNCTUATION = ".,;:)]}"
@@ -191,12 +215,17 @@ def home_dir_pattern(home: Path | str | None = None) -> re.Pattern[str] | None:
 
 @dataclass(frozen=True)
 class Rule:
-    """One leak-scanner rule. `rule_id` is safe to print; it never holds raw input."""
+    """One leak-scanner rule. `rule_id` is safe to print; it never holds raw input.
+
+    `group` names the part of a match that is reported (and, for the redactor's
+    built-in stages, replaced); 0 means the whole match.
+    """
 
     category: str
     rule_id: str
     regex: re.Pattern[str]
     validator: Callable[[re.Match[str]], bool] | None = None
+    group: int | str = 0
 
 
 _FAKE_VALUE_HINTS = ("example", "placeholder", "redacted", "changeme", "xxxx", "your")
@@ -216,6 +245,13 @@ def _whole_match_random(match: re.Match[str]) -> bool:
 def _group_one_random(match: re.Match[str]) -> bool:
     return _looks_random(match.group(1))
 
+
+# Key names a secret assignment carries somewhere in its name ("GITHUB_TOKEN",
+# "dbPassword"). The assignment rules match the whole name from where it starts and
+# look ahead for the key word inside it. Starting at every key word instead re-read
+# the rest of the name from each one, which was quadratic on "tokentoken...".
+_KEY_WORD = r"(?:api[_-]?key|secret|token|passwd|password|access[_-]?key)"
+_ENV_KEY_WORD = r"(?:API_?KEY|SECRET|TOKEN|PASSWORD|ACCESS_?KEY)"
 
 _SECRET_RULES = (
     Rule(
@@ -259,7 +295,7 @@ _SECRET_RULES = (
         "secret",
         "secret.key-assignment",
         re.compile(
-            r"(?i)(?:api[_-]?key|secret|token|passwd|password|access[_-]?key)[A-Za-z0-9_-]*"
+            r"(?i)(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*?" + _KEY_WORD + r")[A-Za-z0-9_-]+"
             r"[\"']?\s*[:=]\s*[\"']([A-Za-z0-9_\-/+=.]{16,})[\"']"
         ),
         _group_one_random,
@@ -269,7 +305,7 @@ _SECRET_RULES = (
         "secret.env-assignment",
         re.compile(
             r"^[+\- ]?\s*(?:export\s+)?"
-            r"[A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|ACCESS_?KEY)[A-Z0-9_]*"
+            r"(?=[A-Z0-9_]*?" + _ENV_KEY_WORD + r")[A-Z0-9_]+"
             r"=([^\s\"']{16,})\s*$"
         ),
         _group_one_random,
@@ -280,7 +316,7 @@ _SECRET_RULES = (
 def default_leak_rules(home: Path | str | None = None) -> list[Rule]:
     """Built-in rules: emails, user home paths, and common secret shapes."""
     rules = [
-        Rule("email", "email.address", EMAIL_RE),
+        Rule("email", "email.address", EMAIL_RE, group=EMAIL_GROUP),
         Rule("home-path", "home-path.user-dir", HOME_PATH_RE),
     ]
     home_re = home_dir_pattern(home)

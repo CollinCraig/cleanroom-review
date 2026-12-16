@@ -140,8 +140,8 @@ What gets replaced:
 | --- | --- |
 | Names: `user.name`, `--author`, and the author, committer, and `Signed-off-by` style trailer names of the packed commits (the trailer lines themselves are dropped), plus each word of a multi-word name | `[REDACTED_AUTHOR]` |
 | Other spellings of those people and of you: handles derived from a name (`janetester`, `jane-tester`, `jtester`), email local parts, the owner in your git remote URLs, your login name, and your host name | `[REDACTED_IDENTITY]` |
-| Email addresses, including non-ASCII and fullwidth spellings, `%40`, and `name(at)example.com` style obfuscation | `[REDACTED_EMAIL]` |
-| `C:\Users\<name>\...` (also `Profiles` and `Documents and Settings`, names with spaces, any drive), UNC profile shares, `/home/<name>/...`, `/Users/<name>/...`, `/root`, `/var/home` and similar roots, `~name/`, forward-slash and escaped variants (including after `-I`, `-L`, or an escaped `\n`), and the current home directory | `[REDACTED_PATH]` |
+| Email addresses, including non-ASCII and fullwidth spellings, `%40`, `name(at)example.com` style obfuscation, and addresses behind separators such as `+_name@...` (the separators and any diff marker stay) | `[REDACTED_EMAIL]` |
+| `C:\Users\<name>\...` (also `Profiles` and `Documents and Settings`, in any letter case, names with spaces, any drive), UNC profile shares, `/home/<name>/...`, `/Users/<name>/...`, `/root`, `/var/home` and similar roots, `~name/`, forward-slash and escaped variants (including after `-I`, `-L`, or an escaped `\n`), and the current home directory | `[REDACTED_PATH]` |
 | The current branch, refs named in the range, and those names wherever they appear in the text | `[REDACTED_BRANCH]` |
 | `#123`, `GH-123`, `PR #123`, `pull/123`, `issues/123`, and tracker URLs | `[REDACTED_REF]` |
 | `--redact` literals (case-insensitive) and `--redact-regex` matches | `[REDACTED_CUSTOM]` |
@@ -325,8 +325,10 @@ The gate fails if any voting judge:
 - failed, timed out, or gave no parseable verdict
 - returned `REQUEST-CHANGES` or `CLOSE-IT`
 - reported a `blocker` finding
-- had a tagged finding outside its FINDINGS section (the structure of the
-  review did not hold, so untagged findings may have been lost with it)
+- had a tagged finding outside its FINDINGS section, on any line, bullet or
+  not, including the text after a header such as `SUMMARY: [blocker] ...` (the
+  structure of the review did not hold, so untagged findings may have been
+  lost with it)
 
 and if any judge left files in its scratch directory.
 

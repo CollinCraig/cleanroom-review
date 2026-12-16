@@ -8,6 +8,7 @@ from pathlib import Path
 
 from cleanroom.identity import BOUNDARY_ALNUM, BOUNDARY_WORD, Signal
 from cleanroom.patterns import (
+    EMAIL_GROUP,
     EMAIL_RE,
     HOME_PATH_RE,
     HUNK_HEADER_RE,
@@ -172,24 +173,25 @@ class Redactor:
         ]
         self._home_re = home_dir_pattern(home)
 
-        # (category, pattern, keep trailing punctuation outside the placeholder)
-        self._stages: list[tuple[str, re.Pattern[str], bool]] = []
-        self._stages += [("custom", rule.regex, False) for rule in self._custom_rules]
-        self._stages.append(("email", EMAIL_RE, False))
+        # (category, pattern, keep trailing punctuation outside the placeholder,
+        #  the group that is replaced: 0 for the whole match)
+        self._stages: list[tuple[str, re.Pattern[str], bool, int | str]] = []
+        self._stages += [("custom", rule.regex, False, 0) for rule in self._custom_rules]
+        self._stages.append(("email", EMAIL_RE, False, EMAIL_GROUP))
         if self._home_re is not None:
-            self._stages.append(("path", self._home_re, True))
-        self._stages.append(("path", HOME_PATH_RE, True))
-        self._stages += [("author", regex, False) for regex in self._author_res]
+            self._stages.append(("path", self._home_re, True, 0))
+        self._stages.append(("path", HOME_PATH_RE, True, 0))
+        self._stages += [("author", regex, False, 0) for regex in self._author_res]
         self._stages += [
-            (category, regex, False)
+            (category, regex, False, 0)
             for category, regex in _signal_regexes(s for s in signals if s.in_code)
         ]
-        self._stages += [("branch", regex, False) for regex in self._branch_res]
+        self._stages += [("branch", regex, False, 0) for regex in self._branch_res]
         if tracker_refs:
-            self._stages += [("ref", regex, False) for regex in REF_RES]
+            self._stages += [("ref", regex, False, 0) for regex in REF_RES]
         # Prose additionally gets the signals that must stay out of code.
         self._prose_stages = self._stages + [
-            (category, regex, False)
+            (category, regex, False, 0)
             for category, regex in _signal_regexes(s for s in signals if not s.in_code)
         ]
 
@@ -232,11 +234,11 @@ class Redactor:
         """
         spans: list[tuple[int, int, int, str]] = []
         stages = self._prose_stages if prose else self._stages
-        for priority, (category, pattern, keep_punctuation) in enumerate(stages):
+        for priority, (category, pattern, keep_punctuation, group) in enumerate(stages):
             for match in pattern.finditer(text):
-                start, end = match.span()
+                start, end = match.span(group)
                 if keep_punctuation:
-                    end = start + len(match.group(0).rstrip(TRAILING_PUNCTUATION))
+                    end = start + len(match.group(group).rstrip(TRAILING_PUNCTUATION))
                 if end > start:
                     spans.append((start, end, priority, category))
         if not text.isascii():
@@ -244,14 +246,13 @@ class Redactor:
             # back to the original characters it came from. ASCII text folds to
             # itself (up to case, which these rules ignore), so it is skipped.
             folded, starts, ends = fold_text(text)
-            for priority, (category, pattern, _keep) in enumerate(stages):
+            for priority, (category, pattern, _keep, group) in enumerate(stages):
                 if category not in FOLDED_CATEGORIES:
                     continue
                 for match in pattern.finditer(folded):
-                    if match.end() > match.start():
-                        spans.append(
-                            (starts[match.start()], ends[match.end() - 1], priority, category)
-                        )
+                    start, end = match.span(group)
+                    if end > start:
+                        spans.append((starts[start], ends[end - 1], priority, category))
         if not spans:
             return text
         spans.sort()
